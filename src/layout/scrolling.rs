@@ -1727,6 +1727,12 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         let new_col_x = self.column_x(new_idx);
         self.columns[new_idx].animate_move_from(current_col_x - new_col_x);
 
+        // And dips in size for a moment, so the move reads even when the column fills the screen.
+        let config = self.options.animations.window_movement.0;
+        for tile in &mut self.columns[new_idx].tiles {
+            tile.animate_pulse(config);
+        }
+
         // All columns in between moved by the width of the column that we just moved.
         let others_x_offset = next_col_x - current_col_x;
         if self.active_column_idx < new_idx {

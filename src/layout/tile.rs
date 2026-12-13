@@ -4,6 +4,9 @@ use std::rc::Rc;
 use niri_config::utils::MergeWith as _;
 use niri_config::{Color, CornerRadius, GradientInterpolation};
 use niri_ipc::WindowLayout;
+use smithay::backend::renderer::element::utils::{
+    Relocate, RelocateRenderElement, RescaleRenderElement,
+};
 use smithay::backend::renderer::element::{Element, Kind};
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
@@ -96,6 +99,10 @@ pub struct Tile<W: LayoutElement> {
     /// The animation of the tile's opacity.
     pub(super) alpha_animation: Option<AlphaAnimation>,
 
+    /// Brief shrink-and-return, so a reordered column visibly moves even when it fills the
+    /// screen and nothing else changes on screen.
+    pulse_animation: Option<PulseAnimation>,
+
     /// Offset during the initial interactive move rubberband.
     pub(super) interactive_move_offset: Point<f64, Logical>,
 
@@ -131,6 +138,7 @@ niri_render_elements! {
         Shadow = ShadowRenderElement,
         ClippedSurface = ClippedSurfaceRenderElement<R>,
         Offscreen = OffscreenRenderElement,
+        Pulse = RelocateRenderElement<RescaleRenderElement<OffscreenRenderElement>>,
         ExtraDamage = ExtraDamage,
         BackgroundEffect = BackgroundEffectElement,
     }
@@ -174,6 +182,32 @@ pub(super) struct AlphaAnimation {
     offscreen: OffscreenBuffer,
 }
 
+#[derive(Debug)]
+struct PulseAnimation {
+    /// Linear progress 0 → 1.
+    anim: Animation,
+    offscreen: OffscreenBuffer,
+}
+
+impl PulseAnimation {
+    /// How far the tile shrinks at the deepest point (0.06 = to 94%).
+    const DEPTH: f64 = 0.06;
+    const DURATION_MS: u32 = 320;
+
+    fn scale(&self) -> f64 {
+        let t = self.anim.value().clamp(0., 1.);
+        // Dips quickly, comes back more gently.
+        let dip = if t < 0.3 {
+            let u = t / 0.3;
+            1. - (1. - u).powi(2)
+        } else {
+            let u = (t - 0.3) / 0.7;
+            1. - u * u * (3. - 2. * u)
+        };
+        1. - Self::DEPTH * dip
+    }
+}
+
 impl<W: LayoutElement> Tile<W> {
     pub fn new(
         window: W,
@@ -205,6 +239,7 @@ impl<W: LayoutElement> Tile<W> {
             move_x_animation: None,
             move_y_animation: None,
             alpha_animation: None,
+            pulse_animation: None,
             interactive_move_offset: Point::from((0., 0.)),
             unmap_snapshot: None,
             rounded_corner_damage: Default::default(),
@@ -439,6 +474,12 @@ impl<W: LayoutElement> Tile<W> {
                 self.alpha_animation = None;
             }
         }
+
+        if let Some(pulse) = &self.pulse_animation {
+            if pulse.anim.is_done() {
+                self.pulse_animation = None;
+            }
+        }
     }
 
     pub fn are_animations_ongoing(&self) -> bool {
@@ -450,6 +491,7 @@ impl<W: LayoutElement> Tile<W> {
             || self.resize_animation.is_some()
             || self.move_x_animation.is_some()
             || self.move_y_animation.is_some()
+            || self.pulse_animation.is_some()
             || self
                 .alpha_animation
                 .as_ref()
@@ -644,6 +686,30 @@ impl<W: LayoutElement> Tile<W> {
         self.alpha_animation = Some(AlphaAnimation {
             anim: Animation::new(self.clock.clone(), current, to, 0., config),
             hold_after_done: false,
+            offscreen,
+        });
+    }
+
+    /// Shrinks the tile a little and lets it spring back (see `PulseAnimation`).
+    pub fn animate_pulse(&mut self, config: niri_config::Animation) {
+        if config.off {
+            return;
+        }
+
+        let offscreen = self
+            .pulse_animation
+            .take()
+            .map(|pulse| pulse.offscreen)
+            .unwrap_or_default();
+        let config = niri_config::Animation {
+            off: false,
+            kind: niri_config::animations::Kind::Easing(niri_config::animations::EasingParams {
+                duration_ms: PulseAnimation::DURATION_MS,
+                curve: niri_config::animations::Curve::Linear,
+            }),
+        };
+        self.pulse_animation = Some(PulseAnimation {
+            anim: Animation::new(self.clock.clone(), 0., 1., 0., config),
             offscreen,
         });
     }
@@ -1359,6 +1425,39 @@ impl<W: LayoutElement> Tile<W> {
                 }
                 Err(err) => {
                     warn!("error rendering window opening animation: {err:?}");
+                }
+            }
+        } else if let Some(pulse) = &self.pulse_animation {
+            let mut ctx = ctx.as_gles();
+            let mut elements = Vec::new();
+            self.render_inner(
+                ctx.r(),
+                Point::new(0., 0.),
+                xray_pos,
+                focus_ring,
+                &mut |elem| elements.push(elem),
+            );
+            match pulse.offscreen.render(ctx.renderer, scale, &elements) {
+                Ok((elem, _sync, data)) => {
+                    let elem = elem.with_alpha(tile_alpha);
+                    let center = self.animated_tile_size().to_point().downscale(2.);
+                    let elem = RescaleRenderElement::from_element(
+                        elem,
+                        center.to_physical_precise_round(scale),
+                        pulse.scale(),
+                    );
+                    let elem = RelocateRenderElement::from_element(
+                        elem,
+                        location.to_physical_precise_round(scale),
+                        Relocate::Relative,
+                    );
+
+                    self.window().set_offscreen_data(Some(data));
+                    push(elem.into());
+                    pushed = true;
+                }
+                Err(err) => {
+                    warn!("error rendering tile to offscreen for pulse animation: {err:?}");
                 }
             }
         } else if let Some(alpha) = &self.alpha_animation {

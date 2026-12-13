@@ -765,26 +765,68 @@ impl<W: LayoutElement> Monitor<W> {
 
     pub fn move_down_or_to_workspace_down(&mut self) {
         if !self.active_workspace().move_down() {
-            self.move_to_workspace_down(true);
+            if self.is_last_workspace_active() {
+                self.shake_active_column(Point::from((0., 1.)));
+            } else {
+                self.move_to_workspace_down(true);
+            }
         }
     }
 
     pub fn move_up_or_to_workspace_up(&mut self) {
         if !self.active_workspace().move_up() {
-            self.move_to_workspace_up(true);
+            if self.is_first_workspace_active() {
+                self.shake_active_column(Point::from((0., -1.)));
+            } else {
+                self.move_to_workspace_up(true);
+            }
         }
     }
 
     pub fn focus_window_or_workspace_down(&mut self) {
         if !self.active_workspace().focus_down() {
-            self.switch_workspace_down();
+            if self.is_last_workspace_active() {
+                self.shake_active_column(Point::from((0., 1.)));
+            } else {
+                self.switch_workspace_down();
+            }
         }
     }
 
     pub fn focus_window_or_workspace_up(&mut self) {
         if !self.active_workspace().focus_up() {
-            self.switch_workspace_up();
+            if self.is_first_workspace_active() {
+                self.shake_active_column(Point::from((0., -1.)));
+            } else {
+                self.switch_workspace_up();
+            }
         }
+    }
+
+    /// Whether there's no workspace above to go to (ignoring DnD scrolling, which picks
+    /// workspaces differently).
+    fn is_first_workspace_active(&self) -> bool {
+        self.active_workspace_idx == 0 && !self.is_dnd_scrolling()
+    }
+
+    /// Whether there's no workspace below to go to.
+    fn is_last_workspace_active(&self) -> bool {
+        self.active_workspace_idx + 1 == self.workspaces.len() && !self.is_dnd_scrolling()
+    }
+
+    fn is_dnd_scrolling(&self) -> bool {
+        matches!(
+            &self.workspace_switch,
+            Some(WorkspaceSwitch::Gesture(gesture)) if gesture.dnd_last_event_time.is_some()
+        )
+    }
+
+    /// Shakes the active column toward `dir`: going that way hit the end.
+    fn shake_active_column(&mut self, dir: Point<f64, Logical>) {
+        if self.overview_open {
+            return;
+        }
+        self.active_workspace().shake_active_column(dir);
     }
 
     pub fn move_to_workspace_up(&mut self, focus: bool) {
@@ -911,7 +953,15 @@ impl<W: LayoutElement> Monitor<W> {
             return;
         };
         tile.animate_carry_from(from - (geo.loc + pos), x_config, y_config);
+        // Lifted a little while it's carried.
+        tile.animate_pulse(x_config, 0.06, 420);
         self.carry_workspace = Some(ws.id());
+    }
+
+    /// The workspace a window is being carried into, while that's still playing.
+    fn active_carry_workspace(&self) -> Option<WorkspaceId> {
+        self.carry_workspace
+            .filter(|_| self.workspace_switch.is_some())
     }
 
     pub fn move_to_workspace(
@@ -1573,9 +1623,13 @@ impl<W: LayoutElement> Monitor<W> {
         let output_geo = Rectangle::from_size(self.view_size);
 
         let geo = self.workspaces_render_geo();
+        let carry = self.active_carry_workspace();
         zip(self.workspaces.iter(), geo)
-            // Cull out workspaces outside the output.
-            .filter(move |(_ws, geo)| geo.intersection(output_geo).is_some())
+            // Cull out workspaces outside the output (but not one a window is being carried
+            // into: the window shows on screen before its workspace does).
+            .filter(move |(ws, geo)| {
+                geo.intersection(output_geo).is_some() || Some(ws.id()) == carry
+            })
     }
 
     pub fn workspaces_with_render_geo_idx(
@@ -1584,9 +1638,12 @@ impl<W: LayoutElement> Monitor<W> {
         let output_geo = Rectangle::from_size(self.view_size);
 
         let geo = self.workspaces_render_geo();
+        let carry = self.active_carry_workspace();
         zip(self.workspaces.iter().enumerate(), geo)
-            // Cull out workspaces outside the output.
-            .filter(move |(_ws, geo)| geo.intersection(output_geo).is_some())
+            // Cull out workspaces outside the output (except a carry target, see above).
+            .filter(move |((_, ws), geo)| {
+                geo.intersection(output_geo).is_some() || Some(ws.id()) == carry
+            })
     }
 
     pub fn workspaces_with_render_geo_mut(
@@ -1596,9 +1653,12 @@ impl<W: LayoutElement> Monitor<W> {
         let output_geo = Rectangle::from_size(self.view_size);
 
         let geo = self.workspaces_render_geo();
+        let carry = self.active_carry_workspace();
         zip(self.workspaces.iter_mut(), geo)
-            // Cull out workspaces outside the output.
-            .filter(move |(_ws, geo)| !cull || geo.intersection(output_geo).is_some())
+            // Cull out workspaces outside the output (except a carry target, see above).
+            .filter(move |(ws, geo)| {
+                !cull || geo.intersection(output_geo).is_some() || Some(ws.id()) == carry
+            })
     }
 
     pub fn workspace_under(
@@ -1787,9 +1847,7 @@ impl<W: LayoutElement> Monitor<W> {
 
         // A workspace a window is being carried into goes first (on top) and uncropped, so the
         // window can show outside of it, where it came from. See `carry`.
-        let carry = self
-            .carry_workspace
-            .filter(|_| self.workspace_switch.is_some());
+        let carry = self.active_carry_workspace();
         let mut workspaces: Vec<_> = self.workspaces_with_render_geo().collect();
         workspaces.sort_by_key(|(ws, _)| Some(ws.id()) != carry);
 

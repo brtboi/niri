@@ -285,13 +285,14 @@ struct MoveAnimation {
     from: f64,
 }
 
-/// A short damped wobble, as if the column bumped into the end of the strip.
+/// A short damped wobble, as if the column bumped into the end of the strip (or the top/bottom
+/// workspace).
 #[derive(Debug)]
 struct ShakeAnimation {
     /// Linear progress 0 → 1 over the whole shake.
     anim: Animation,
-    /// +1. when it hit the right end, -1. for the left end.
-    dir: f64,
+    /// Unit direction of the wall it hit, e.g. (1, 0) for the right end, (0, -1) for the top.
+    dir: Point<f64, Logical>,
 }
 
 impl ShakeAnimation {
@@ -301,12 +302,12 @@ impl ShakeAnimation {
     const SWINGS: f64 = 2.5;
     const DURATION_MS: u32 = 380;
 
-    fn offset(&self) -> f64 {
+    fn offset(&self) -> Point<f64, Logical> {
         let t = self.anim.value().clamp(0., 1.);
         // Starts by pushing into the wall, then rings down.
         let wave = (t * Self::SWINGS * std::f64::consts::TAU).sin();
         let decay = (1. - t).powi(2);
-        self.dir * Self::AMPLITUDE * wave * decay
+        self.dir.upscale(Self::AMPLITUDE * wave * decay)
     }
 }
 
@@ -1730,7 +1731,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         // And dips in size for a moment, so the move reads even when the column fills the screen.
         let config = self.options.animations.window_movement.0;
         for tile in &mut self.columns[new_idx].tiles {
-            tile.animate_pulse(config);
+            tile.animate_pulse(config, 0.15, 340);
         }
 
         // All columns in between moved by the width of the column that we just moved.
@@ -1748,8 +1749,8 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         self.activate_column_with_anim_config(new_idx, self.options.animations.window_movement.0);
     }
 
-    /// Shakes the active column: a move toward `dir` (-1. left, +1. right) went nowhere.
-    pub fn shake_active_column(&mut self, dir: f64) {
+    /// Shakes the active column: a move or focus toward `dir` went nowhere.
+    pub fn shake_active_column(&mut self, dir: Point<f64, Logical>) {
         if let Some(col) = self.columns.get_mut(self.active_column_idx) {
             col.animate_shake(dir);
         }
@@ -4211,14 +4212,14 @@ impl<W: LayoutElement> Column<W> {
         }
 
         if let Some(shake) = &self.shake_animation {
-            offset.x += shake.offset();
+            offset += shake.offset();
         }
 
         offset
     }
 
-    /// Wobbles the column sideways: it tried to move past the end of the strip.
-    pub fn animate_shake(&mut self, dir: f64) {
+    /// Wobbles the column toward `dir`: something tried to go past the end that way.
+    pub fn animate_shake(&mut self, dir: Point<f64, Logical>) {
         if self.options.animations.window_movement.0.off {
             return;
         }

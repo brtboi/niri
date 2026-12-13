@@ -1793,7 +1793,7 @@ impl<W: LayoutElement> Layout<W> {
             return;
         };
         if !workspace.move_left() {
-            workspace.shake_active_column(-1.);
+            workspace.shake_active_column(Point::from((-1., 0.)));
         }
     }
 
@@ -1802,7 +1802,7 @@ impl<W: LayoutElement> Layout<W> {
             return;
         };
         if !workspace.move_right() {
-            workspace.shake_active_column(1.);
+            workspace.shake_active_column(Point::from((1., 0.)));
         }
     }
 
@@ -1927,14 +1927,18 @@ impl<W: LayoutElement> Layout<W> {
         let Some(workspace) = self.active_workspace_mut() else {
             return;
         };
-        workspace.focus_left();
+        if !workspace.focus_left() {
+            workspace.shake_active_column(Point::from((-1., 0.)));
+        }
     }
 
     pub fn focus_right(&mut self) {
         let Some(workspace) = self.active_workspace_mut() else {
             return;
         };
-        workspace.focus_right();
+        if !workspace.focus_right() {
+            workspace.shake_active_column(Point::from((1., 0.)));
+        }
     }
 
     pub fn focus_column_first(&mut self) {

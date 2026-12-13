@@ -1057,8 +1057,8 @@ impl<W: LayoutElement> Workspace<W> {
         }
     }
 
-    /// Shakes the active column after a move past the end of the strip.
-    pub fn shake_active_column(&mut self, dir: f64) {
+    /// Shakes the active column after a move or focus past the end that way.
+    pub fn shake_active_column(&mut self, dir: Point<f64, Logical>) {
         if !self.floating_is_active.get() {
             self.scrolling.shake_active_column(dir);
         }

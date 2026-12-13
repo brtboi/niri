@@ -70,6 +70,10 @@ pub struct Monitor<W: LayoutElement> {
     pub(super) previous_workspace_id: Option<WorkspaceId>,
     /// In-progress switch between workspaces.
     pub(super) workspace_switch: Option<WorkspaceSwitch>,
+    /// Workspace that a window was just carried into (move-window-to-workspace-up/down), while
+    /// the switch to it plays. It renders on top and uncropped, so the carried window can be
+    /// drawn where it was rather than sliding with its new workspace.
+    carry_workspace: Option<WorkspaceId>,
     /// Indication where an interactively-moved window is about to be placed.
     pub(super) insert_hint: Option<InsertHint>,
     /// Insert hint element for rendering.
@@ -342,6 +346,7 @@ impl<W: LayoutElement> Monitor<W> {
             overview_open: false,
             overview_progress: None,
             workspace_switch: None,
+            carry_workspace: None,
             clock,
             base_options,
             options,
@@ -791,6 +796,8 @@ impl<W: LayoutElement> Monitor<W> {
         }
         let new_id = self.workspaces[new_idx].id();
 
+        let carry_from = if focus { self.active_tile_screen_pos() } else { None };
+
         let workspace = &mut self.workspaces[source_workspace_idx];
         let Some(removed) = workspace.remove_active_tile(Transaction::new()) else {
             return;
@@ -814,6 +821,10 @@ impl<W: LayoutElement> Monitor<W> {
             removed.is_full_width,
             removed.is_floating,
         );
+
+        if let Some((id, from)) = carry_from {
+            self.carry(&id, from);
+        }
     }
 
     pub fn move_to_workspace_down(&mut self, focus: bool) {
@@ -825,6 +836,8 @@ impl<W: LayoutElement> Monitor<W> {
         }
         let new_id = self.workspaces[new_idx].id();
 
+        let carry_from = if focus { self.active_tile_screen_pos() } else { None };
+
         let workspace = &mut self.workspaces[source_workspace_idx];
         let Some(removed) = workspace.remove_active_tile(Transaction::new()) else {
             return;
@@ -848,6 +861,57 @@ impl<W: LayoutElement> Monitor<W> {
             removed.is_full_width,
             removed.is_floating,
         );
+
+        if let Some((id, from)) = carry_from {
+            self.carry(&id, from);
+        }
+    }
+
+    /// The active window and where its tile is on screen right now, if it's on screen
+    /// normally (not in the overview).
+    fn active_tile_screen_pos(&self) -> Option<(W::Id, Point<f64, Logical>)> {
+        if self.overview_open || self.overview_progress.is_some() {
+            return None;
+        }
+        let idx = self.active_workspace_idx;
+        let ws = &self.workspaces[idx];
+        let id = ws.active_window()?.id().clone();
+        let geo = self.workspaces_render_geo().nth(idx)?;
+        let (_, pos, _) = ws
+            .tiles_with_render_positions()
+            .find(|(tile, _, _)| tile.window().id() == &id)?;
+        Some((id, geo.loc + pos))
+    }
+
+    /// Makes a window that was just moved to the now-active workspace seem to stay where it
+    /// was (`from`, on screen) while the workspaces slide, then glide into its new spot.
+    ///
+    /// Its tile gets a move offset back to `from` that decays with the same spring as the
+    /// workspace switch (vertically) and the window-movement one (horizontally); the workspace
+    /// itself is drawn on top and uncropped meanwhile (see `render_workspaces`).
+    fn carry(&mut self, id: &W::Id, from: Point<f64, Logical>) {
+        if !matches!(self.workspace_switch, Some(WorkspaceSwitch::Animation(_))) {
+            return;
+        }
+        let idx = self.active_workspace_idx;
+        let Some(geo) = self.workspaces_render_geo().nth(idx) else {
+            return;
+        };
+        let y_config = self.options.animations.workspace_switch.0;
+        let x_config = self.options.animations.window_movement.0;
+        if y_config.off {
+            return;
+        }
+
+        let ws = &mut self.workspaces[idx];
+        let Some((tile, pos)) = ws
+            .tiles_with_render_positions_mut(true)
+            .find(|(tile, _)| tile.window().id() == id)
+        else {
+            return;
+        };
+        tile.animate_carry_from(from - (geo.loc + pos), x_config, y_config);
+        self.carry_workspace = Some(ws.id());
     }
 
     pub fn move_to_workspace(
@@ -1039,6 +1103,7 @@ impl<W: LayoutElement> Monitor<W> {
             Some(WorkspaceSwitch::Animation(anim)) => {
                 if anim.is_done() {
                     self.workspace_switch = None;
+                    self.carry_workspace = None;
                     self.clean_up_workspaces();
                 }
             }
@@ -1720,7 +1785,24 @@ impl<W: LayoutElement> Monitor<W> {
             )
         };
 
-        for (ws, geo) in self.workspaces_with_render_geo() {
+        // A workspace a window is being carried into goes first (on top) and uncropped, so the
+        // window can show outside of it, where it came from. See `carry`.
+        let carry = self
+            .carry_workspace
+            .filter(|_| self.workspace_switch.is_some());
+        let mut workspaces: Vec<_> = self.workspaces_with_render_geo().collect();
+        workspaces.sort_by_key(|(ws, _)| Some(ws.id()) != carry);
+
+        for (ws, geo) in workspaces {
+            let crop_bounds = if Some(ws.id()) == carry {
+                Rectangle::new(
+                    Point::from((-i32::MAX / 2, -i32::MAX / 2)),
+                    Size::from((i32::MAX, i32::MAX)),
+                )
+            } else {
+                crop_bounds
+            };
+
             // Macro instead of closure because ws and insert hint have different elem types.
             macro_rules! push {
                 () => {{

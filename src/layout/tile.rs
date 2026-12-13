@@ -619,6 +619,34 @@ impl<W: LayoutElement> Tile<W> {
         self.animate_move_y_from(from.y);
     }
 
+    /// Like `animate_move_from`, but always with these configs (an ongoing move animation is
+    /// replaced rather than keeping its config), so the offset can track another animation
+    /// started at the same time with the same config.
+    pub fn animate_carry_from(
+        &mut self,
+        from: Point<f64, Logical>,
+        x_config: niri_config::Animation,
+        y_config: niri_config::Animation,
+    ) {
+        let current_x = self
+            .move_x_animation
+            .take()
+            .map_or(0., |move_| move_.from * move_.anim.value());
+        let current_y = self
+            .move_y_animation
+            .take()
+            .map_or(0., |move_| move_.from * move_.anim.value());
+
+        self.move_x_animation = Some(MoveAnimation {
+            anim: Animation::new(self.clock.clone(), 1., 0., 0., x_config),
+            from: from.x + current_x,
+        });
+        self.move_y_animation = Some(MoveAnimation {
+            anim: Animation::new(self.clock.clone(), 1., 0., 0., y_config),
+            from: from.y + current_y,
+        });
+    }
+
     pub fn animate_move_x_from(&mut self, from: f64) {
         self.animate_move_x_from_with_config(from, self.options.animations.window_movement.0);
     }

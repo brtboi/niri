@@ -1792,14 +1792,18 @@ impl<W: LayoutElement> Layout<W> {
         let Some(workspace) = self.active_workspace_mut() else {
             return;
         };
-        workspace.move_left();
+        if !workspace.move_left() {
+            workspace.shake_active_column(-1.);
+        }
     }
 
     pub fn move_right(&mut self) {
         let Some(workspace) = self.active_workspace_mut() else {
             return;
         };
-        workspace.move_right();
+        if !workspace.move_right() {
+            workspace.shake_active_column(1.);
+        }
     }
 
     pub fn move_column_to_first(&mut self) {

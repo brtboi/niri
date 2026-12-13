@@ -195,6 +195,9 @@ pub struct Column<W: LayoutElement> {
     /// Animation of the render offset during window swapping.
     move_animation: Option<MoveAnimation>,
 
+    /// Sideways shake when a column can't move any further (end of the strip).
+    shake_animation: Option<ShakeAnimation>,
+
     /// Latest known view size for this column's workspace.
     view_size: Size<f64, Logical>,
 
@@ -280,6 +283,31 @@ pub enum ScrollDirection {
 struct MoveAnimation {
     anim: Animation,
     from: f64,
+}
+
+/// A short damped wobble, as if the column bumped into the end of the strip.
+#[derive(Debug)]
+struct ShakeAnimation {
+    /// Linear progress 0 → 1 over the whole shake.
+    anim: Animation,
+    /// +1. when it hit the right end, -1. for the left end.
+    dir: f64,
+}
+
+impl ShakeAnimation {
+    /// Peak displacement, in logical pixels.
+    const AMPLITUDE: f64 = 16.;
+    /// Full back-and-forth swings over the duration.
+    const SWINGS: f64 = 2.5;
+    const DURATION_MS: u32 = 380;
+
+    fn offset(&self) -> f64 {
+        let t = self.anim.value().clamp(0., 1.);
+        // Starts by pushing into the wall, then rings down.
+        let wave = (t * Self::SWINGS * std::f64::consts::TAU).sin();
+        let decay = (1. - t).powi(2);
+        self.dir * Self::AMPLITUDE * wave * decay
+    }
 }
 
 impl<W: LayoutElement> ScrollingSpace<W> {
@@ -1712,6 +1740,13 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         }
 
         self.activate_column_with_anim_config(new_idx, self.options.animations.window_movement.0);
+    }
+
+    /// Shakes the active column: a move toward `dir` (-1. left, +1. right) went nowhere.
+    pub fn shake_active_column(&mut self, dir: f64) {
+        if let Some(col) = self.columns.get_mut(self.active_column_idx) {
+            col.animate_shake(dir);
+        }
     }
 
     pub fn move_left(&mut self) -> bool {
@@ -3971,6 +4006,7 @@ impl<W: LayoutElement> Column<W> {
             display_mode,
             tab_indicator: TabIndicator::new(options.layout.tab_indicator),
             move_animation: None,
+            shake_animation: None,
             view_size,
             working_area,
             parent_area,
@@ -4078,6 +4114,12 @@ impl<W: LayoutElement> Column<W> {
             }
         }
 
+        if let Some(shake) = &self.shake_animation {
+            if shake.anim.is_done() {
+                self.shake_animation = None;
+            }
+        }
+
         for tile in &mut self.tiles {
             tile.advance_animations();
         }
@@ -4087,12 +4129,14 @@ impl<W: LayoutElement> Column<W> {
 
     pub fn are_animations_ongoing(&self) -> bool {
         self.move_animation.is_some()
+            || self.shake_animation.is_some()
             || self.tab_indicator.are_animations_ongoing()
             || self.tiles.iter().any(Tile::are_animations_ongoing)
     }
 
     pub fn are_transitions_ongoing(&self) -> bool {
         self.move_animation.is_some()
+            || self.shake_animation.is_some()
             || self.tab_indicator.are_animations_ongoing()
             || self.tiles.iter().any(Tile::are_transitions_ongoing)
     }
@@ -4160,7 +4204,28 @@ impl<W: LayoutElement> Column<W> {
             offset.x += move_.from * move_.anim.value();
         }
 
+        if let Some(shake) = &self.shake_animation {
+            offset.x += shake.offset();
+        }
+
         offset
+    }
+
+    /// Wobbles the column sideways: it tried to move past the end of the strip.
+    pub fn animate_shake(&mut self, dir: f64) {
+        if self.options.animations.window_movement.0.off {
+            return;
+        }
+
+        let config = niri_config::Animation {
+            off: false,
+            kind: niri_config::animations::Kind::Easing(niri_config::animations::EasingParams {
+                duration_ms: ShakeAnimation::DURATION_MS,
+                curve: niri_config::animations::Curve::Linear,
+            }),
+        };
+        let anim = Animation::new(self.clock.clone(), 0., 1., 0., config);
+        self.shake_animation = Some(ShakeAnimation { anim, dir });
     }
 
     pub fn animate_move_from(&mut self, from_x_offset: f64) {

@@ -37,6 +37,7 @@ pub struct Options {
     pub noise: Option<f64>,
     pub saturation: Option<f64>,
     pub feather: Option<f64>,
+    pub max_brightness: Option<f64>,
 }
 
 impl Options {
@@ -128,6 +129,7 @@ impl BackgroundEffect {
             noise: effect.noise,
             saturation: effect.saturation,
             feather: effect.feather,
+            max_brightness: effect.max_brightness,
         };
 
         // If we have some background effect but xray wasn't explicitly set, default it to true
@@ -169,6 +171,12 @@ impl BackgroundEffect {
             .feather
             .filter(|f| *f > 0. && !self.options.xray)
             .unwrap_or(0.) as f32;
+        let max_brightness = self
+            .options
+            .max_brightness
+            .filter(|_| !self.options.xray)
+            .unwrap_or(0.)
+            .clamp(0., 1.) as f32;
         if feather > 0. {
             let bbox = params.subregion.as_ref().and_then(|region| {
                 region.iter().fold(None, |acc: Option<(Point<f64, Logical>, Point<f64, Logical>)>, (a, b)| {
@@ -226,7 +234,7 @@ impl BackgroundEffect {
             // Render non-xray effect.
             let elem = self
                 .nonxray
-                .render(ns, params, blur_options, noise, saturation, feather);
+                .render(ns, params, blur_options, noise, saturation, feather, max_brightness);
             push(elem.into());
         }
     }

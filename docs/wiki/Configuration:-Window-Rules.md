@@ -939,6 +939,7 @@ Override the background effect options for this window.
 - `noise`: amount of pixel noise added to the background (helps with color banding from blur).
 - `saturation`: color saturation of the background (`0` is desaturated, `1` is normal, `2` is 200% saturation).
 - `feather`: width in logical pixels over which a non-xray effect fades in from the edge of its area (the bounding box of the surface's blur region, rounded by `geometry-corner-radius`), instead of a hard edge.
+- `max-brightness`: cap on the brightness (`0`–`1` luminance) of a non-xray effect's background, with a soft knee: dark backgrounds are untouched, white ones are toned down to about this, so light text on top stays readable.
 
 See the [window effects page](./Window-Effects.md) for an overview of background effects.
 

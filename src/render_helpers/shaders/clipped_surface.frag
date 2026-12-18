@@ -25,6 +25,9 @@ uniform float niri_scale;
 uniform vec2 geo_size;
 uniform vec4 corner_radius;
 uniform mat3 input_to_geo;
+// Fade-in width from the geometry edge, logical px (0 = hard edge). Only set
+// by the postprocess_and_clip program (feathered background effects).
+uniform float feather;
 
 float niri_rounding_alpha(vec2 coords, vec2 size, vec4 corner_radius);
 vec4 postprocess(vec4 color);
@@ -46,6 +49,15 @@ void main() {
     } else {
         // Apply corner rounding inside geometry.
         color = color * niri_rounding_alpha(coords_geo.xy * geo_size, geo_size, corner_radius);
+
+        if (feather > 0.0) {
+            // Distance inside the rounded geometry (top-left radius for all corners).
+            vec2 half_size = geo_size * 0.5;
+            float r = min(corner_radius.x, min(half_size.x, half_size.y));
+            vec2 q = abs(coords_geo.xy * geo_size - half_size) - (half_size - vec2(r));
+            float inside = r - length(max(q, 0.0)) - min(max(q.x, q.y), 0.0);
+            color = color * smoothstep(0.0, feather, inside);
+        }
     }
 
     // Apply final alpha and tint.

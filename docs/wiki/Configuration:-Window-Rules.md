@@ -938,6 +938,7 @@ Override the background effect options for this window.
 - `blur`: set to `true` to enable blur behind this window, or `false` to force-disable it.
 - `noise`: amount of pixel noise added to the background (helps with color banding from blur).
 - `saturation`: color saturation of the background (`0` is desaturated, `1` is normal, `2` is 200% saturation).
+- `feather`: width in logical pixels over which a non-xray effect fades in from the edge of its area (the bounding box of the surface's blur region, rounded by `geometry-corner-radius`), instead of a hard edge.
 
 See the [window effects page](./Window-Effects.md) for an overview of background effects.
 

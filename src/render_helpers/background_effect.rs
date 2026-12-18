@@ -36,6 +36,7 @@ pub struct Options {
     pub xray: bool,
     pub noise: Option<f64>,
     pub saturation: Option<f64>,
+    pub feather: Option<f64>,
 }
 
 impl Options {
@@ -126,6 +127,7 @@ impl BackgroundEffect {
             xray: effect.xray == Some(true),
             noise: effect.noise,
             saturation: effect.saturation,
+            feather: effect.feather,
         };
 
         // If we have some background effect but xray wasn't explicitly set, default it to true
@@ -158,6 +160,31 @@ impl BackgroundEffect {
     ) {
         if !self.is_visible() {
             return;
+        }
+
+        // Feathered (non-xray only): clip to the blur region's bounding box, rounded, and let the
+        // shader fade the effect in over `feather` px from that edge.
+        let feather = self
+            .options
+            .feather
+            .filter(|f| *f > 0. && !self.options.xray)
+            .unwrap_or(0.) as f32;
+        if feather > 0. {
+            let bbox = params.subregion.as_ref().and_then(|region| {
+                region.iter().fold(None, |acc: Option<(Point<f64, Logical>, Point<f64, Logical>)>, (a, b)| {
+                    Some(match acc {
+                        None => (a, b),
+                        Some((lo, hi)) => (
+                            Point::new(lo.x.min(a.x), lo.y.min(a.y)),
+                            Point::new(hi.x.max(b.x), hi.y.max(b.y)),
+                        ),
+                    })
+                })
+            });
+            let clip_geo = bbox.map_or(params.geometry, |(lo, hi)| {
+                Rectangle::new(lo, (hi - lo).to_size())
+            });
+            params.clip = Some((clip_geo, CornerRadius::default()));
         }
 
         if let Some(clip) = &mut params.clip {
@@ -199,7 +226,7 @@ impl BackgroundEffect {
             // Render non-xray effect.
             let elem = self
                 .nonxray
-                .render(ns, params, blur_options, noise, saturation);
+                .render(ns, params, blur_options, noise, saturation, feather);
             push(elem.into());
         }
     }

@@ -10,7 +10,7 @@ use smithay::utils::{Logical, Point, Rectangle, Scale, Serial, Size};
 
 use super::closing_window::{ClosingWindow, ClosingWindowRenderElement};
 use super::scrolling::ColumnWidth;
-use super::tile::{Tile, TileRenderElement, TileRenderSnapshot};
+use super::tile::{framebuffer_effects_in, Tile, TileRenderElement, TileRenderSnapshot};
 use super::workspace::{InteractiveResize, ResolvedSize};
 use super::{
     ConfigureIntent, InteractiveResizeData, LayoutElement, Options, RemovedTile, SizeFrac,
@@ -614,8 +614,16 @@ impl<W: LayoutElement> FloatingSpace<W> {
         };
 
         let scale = Scale::from(self.scale);
+        let effects = framebuffer_effects_in(&snapshot.contents);
         let res = ClosingWindow::new(
-            renderer, snapshot, scale, tile_size, tile_pos, blocker, anim,
+            renderer,
+            snapshot,
+            scale,
+            tile_size,
+            tile_pos,
+            blocker,
+            anim,
+            effects,
         );
         match res {
             Ok(closing) => {
@@ -1071,6 +1079,10 @@ impl<W: LayoutElement> FloatingSpace<W> {
         for closing in self.closing_windows.iter().rev() {
             let elem = closing.render(ctx.as_gles(), view_rect, scale);
             push(elem.into());
+            // Its blur goes right below it.
+            closing.render_effects(ctx.as_gles(), view_rect, scale, &mut |elem| {
+                push(elem.into())
+            });
         }
 
         let active = self.active_window_id.clone();

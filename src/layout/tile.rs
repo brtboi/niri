@@ -22,6 +22,7 @@ use crate::animation::{Animation, Clock};
 use crate::layout::SizingMode;
 use crate::niri_render_elements;
 use crate::render_helpers::background_effect::BackgroundEffectElement;
+use crate::render_helpers::framebuffer_effect::FramebufferEffectElement;
 use crate::render_helpers::border::BorderRenderElement;
 use crate::render_helpers::clipped_surface::{ClippedSurfaceRenderElement, RoundedCornerDamage};
 use crate::render_helpers::damage::ExtraDamage;
@@ -141,7 +142,25 @@ niri_render_elements! {
         Pulse = RelocateRenderElement<RescaleRenderElement<OffscreenRenderElement>>,
         ExtraDamage = ExtraDamage,
         BackgroundEffect = BackgroundEffectElement,
+        // A non-xray effect drawn outside an offscreen-rendered animation (see
+        // `Tile::render_effects_outside_offscreen()`).
+        HoistedEffect = RelocateRenderElement<RescaleRenderElement<FramebufferEffectElement>>,
     }
+}
+
+/// The real (non-xray) blur elements among a tile's rendered elements (e.g. a snapshot's).
+pub fn framebuffer_effects_in(
+    elements: &[TileRenderElement<GlesRenderer>],
+) -> Vec<FramebufferEffectElement> {
+    elements
+        .iter()
+        .filter_map(|elem| match elem {
+            TileRenderElement::BackgroundEffect(BackgroundEffectElement::FramebufferEffect(e)) => {
+                Some(e.clone())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 pub type TileRenderSnapshot =
@@ -1408,6 +1427,84 @@ impl<W: LayoutElement> Tile<W> {
         );
     }
 
+    /// The window's non-xray background effects (real blur of what's below), as `render_inner()`
+    /// would draw them at `location`.
+    ///
+    /// Animations that draw the tile into an offscreen buffer first (opening, alpha, pulse) can't
+    /// keep these inside: there, they would capture and blur the empty offscreen buffer instead
+    /// of the screen, and the window would lose its blur for the whole animation. So those drop
+    /// the effects from the offscreen contents and draw these on screen right below it, moved,
+    /// scaled and faded like the offscreen contents.
+    pub fn framebuffer_effects(
+        &self,
+        ctx: RenderCtx<GlesRenderer>,
+        location: Point<f64, Logical>,
+        xray_pos: XrayPos,
+    ) -> Vec<FramebufferEffectElement> {
+        let mut effects = Vec::new();
+
+        let fullscreen_progress = self.fullscreen_progress();
+        let expanded_progress = self.expanded_progress();
+
+        let bob_offset = self.bob_offset();
+        let location = location + bob_offset;
+        let window_loc = self.window_loc();
+        let area = Rectangle::new(location + window_loc, self.animated_window_size());
+        let xray_pos = xray_pos.offset(bob_offset).offset(window_loc);
+
+        let rules = self.window.rules();
+        let clip_to_geometry = fullscreen_progress < 1. && rules.clip_to_geometry == Some(true);
+        let radius = self
+            .window
+            .geometry_corner_radius()
+            .scaled_by(1. - expanded_progress as f32);
+        let surface_anim_scale = self.animated_window_size() / self.window_size();
+
+        self.window.render_background_effect(
+            ctx,
+            area,
+            self.scale,
+            clip_to_geometry,
+            surface_anim_scale,
+            radius,
+            xray_pos,
+            &mut |elem| {
+                if let BackgroundEffectElement::FramebufferEffect(elem) = elem {
+                    effects.push(elem);
+                }
+            },
+        );
+
+        effects
+    }
+
+    /// Draws `effects` (made at location zero) moved to `location`, scaled by `zoom` around
+    /// `center` and with `alpha`, matching an offscreen animation of this tile.
+    fn push_hoisted_effects<R: NiriRenderer>(
+        &self,
+        effects: Vec<FramebufferEffectElement>,
+        location: Point<f64, Logical>,
+        center: Point<f64, Logical>,
+        zoom: f64,
+        alpha: f32,
+        push: &mut dyn FnMut(TileRenderElement<R>),
+    ) {
+        let scale = Scale::from(self.scale);
+        for elem in effects {
+            let elem = RescaleRenderElement::from_element(
+                elem.with_alpha(alpha),
+                center.to_physical_precise_round(scale),
+                zoom,
+            );
+            let elem = RelocateRenderElement::from_element(
+                elem,
+                location.to_physical_precise_round(scale),
+                Relocate::Relative,
+            );
+            push(TileRenderElement::HoistedEffect(elem));
+        }
+    }
+
     pub fn render<R: NiriRenderer>(
         &self,
         mut ctx: RenderCtx<R>,
@@ -1438,6 +1535,15 @@ impl<W: LayoutElement> Tile<W> {
                 focus_ring,
                 &mut |elem| elements.push(elem),
             );
+            // Real blur goes outside the offscreen (see `framebuffer_effects()`), following the
+            // default open animation; a custom open shader can't be followed, so keep it inside.
+            let follow = open.fallback_transform(ctx.renderer);
+            let effects = if follow.is_some() {
+                elements.retain(|elem| !elem.is_framebuffer_effect());
+                self.framebuffer_effects(ctx.r(), Point::new(0., 0.), xray_pos)
+            } else {
+                Vec::new()
+            };
             match open.render(
                 ctx.renderer,
                 &elements,
@@ -1449,6 +1555,17 @@ impl<W: LayoutElement> Tile<W> {
                 Ok((elem, data)) => {
                     self.window().set_offscreen_data(Some(data));
                     push(elem.into());
+                    if let Some((open_alpha, zoom)) = follow {
+                        let center = self.animated_tile_size().to_point().downscale(2.);
+                        self.push_hoisted_effects(
+                            effects,
+                            location,
+                            center,
+                            zoom,
+                            open_alpha * tile_alpha,
+                            push,
+                        );
+                    }
                     pushed = true;
                 }
                 Err(err) => {
@@ -1465,6 +1582,8 @@ impl<W: LayoutElement> Tile<W> {
                 focus_ring,
                 &mut |elem| elements.push(elem),
             );
+            elements.retain(|elem| !elem.is_framebuffer_effect());
+            let effects = self.framebuffer_effects(ctx.r(), Point::new(0., 0.), xray_pos);
             match pulse.offscreen.render(ctx.renderer, scale, &elements) {
                 Ok((elem, _sync, data)) => {
                     let elem = elem.with_alpha(tile_alpha);
@@ -1482,6 +1601,14 @@ impl<W: LayoutElement> Tile<W> {
 
                     self.window().set_offscreen_data(Some(data));
                     push(elem.into());
+                    self.push_hoisted_effects(
+                        effects,
+                        location,
+                        center,
+                        pulse.scale(),
+                        tile_alpha,
+                        push,
+                    );
                     pushed = true;
                 }
                 Err(err) => {
@@ -1498,6 +1625,8 @@ impl<W: LayoutElement> Tile<W> {
                 focus_ring,
                 &mut |elem| elements.push(elem),
             );
+            elements.retain(|elem| !elem.is_framebuffer_effect());
+            let effects = self.framebuffer_effects(ctx.r(), Point::new(0., 0.), xray_pos);
             match alpha.offscreen.render(ctx.renderer, scale, &elements) {
                 Ok((elem, _sync, data)) => {
                     let offset = elem.offset();
@@ -1505,6 +1634,14 @@ impl<W: LayoutElement> Tile<W> {
 
                     self.window().set_offscreen_data(Some(data));
                     push(elem.into());
+                    self.push_hoisted_effects(
+                        effects,
+                        location,
+                        Point::new(0., 0.),
+                        1.,
+                        tile_alpha,
+                        push,
+                    );
                     pushed = true;
                 }
                 Err(err) => {

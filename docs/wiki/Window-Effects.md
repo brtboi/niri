@@ -67,8 +67,9 @@ Keep in mind that non-xray blur and other non-xray effects are more expensive as
 > [!WARNING]
 > Non-xray effects are currently experimental because they have some known limitations.
 >
-> - They disappear during window open/close animations and while dragging a tiled window.
-> Fixing this requires a refactor to the niri rendering code to defer offscreen rendering, and possibly other refactors.
+> - During window open/close animations, alpha fades (dragging a tiled window, tabbed columns) and the column-reorder dip, they're drawn on screen under the animated window, following its default move, scale and fade.
+> A custom `window-open` shader can't be followed, so with one the effect still disappears while opening (a custom `window-close` shader just fades it).
+> Pop-ups of an animating window still lose theirs.
 
 ### Implementation notes
 

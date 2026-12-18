@@ -16,6 +16,7 @@ use smithay::wayland::compositor::{Blocker, BlockerState};
 
 use crate::animation::Animation;
 use crate::niri_render_elements;
+use crate::render_helpers::framebuffer_effect::FramebufferEffectElement;
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::shader_element::ShaderRenderElement;
 use crate::render_helpers::shaders::{mat3_uniform, ProgramType, Shaders};
@@ -61,12 +62,19 @@ pub struct ClosingWindow {
 
     /// Random seed for the shader.
     random_seed: f32,
+
+    /// The window's real (non-xray) blur, relative to the tile like the snapshot.
+    ///
+    /// It can't be baked into the textures (it would blur an empty buffer), so it's drawn live
+    /// under them, following the default close animation.
+    effects: Vec<FramebufferEffectElement>,
 }
 
 niri_render_elements! {
     ClosingWindowRenderElement => {
         Texture = RelocateRenderElement<RescaleRenderElement<PrimaryGpuTextureRenderElement>>,
         Shader = ShaderRenderElement,
+        Effect = RelocateRenderElement<RescaleRenderElement<FramebufferEffectElement>>,
     }
 }
 
@@ -102,10 +110,16 @@ impl ClosingWindow {
         pos: Point<f64, Logical>,
         blocker: TransactionBlocker,
         anim: Animation,
+        effects: Vec<FramebufferEffectElement>,
     ) -> anyhow::Result<Self> {
         let _span = tracy_client::span!("ClosingWindow::new");
 
         let mut render_to_texture = |elements: Vec<E>| -> anyhow::Result<_> {
+            // Real blur is drawn live instead (`effects`).
+            let elements: Vec<E> = elements
+                .into_iter()
+                .filter(|elem| !elem.is_framebuffer_effect())
+                .collect();
             let (texture, _sync_point, geo) = render_to_encompassing_texture(
                 renderer,
                 scale,
@@ -154,6 +168,7 @@ impl ClosingWindow {
             blocked_out_buffer_offset,
             anim_state: AnimationState::new(blocker, anim),
             random_seed: fastrand::f32(),
+            effects,
         })
     }
 
@@ -173,6 +188,54 @@ impl ClosingWindow {
         match &self.anim_state {
             AnimationState::Waiting { .. } => true,
             AnimationState::Animating(anim) => !anim.is_done(),
+        }
+    }
+
+    /// The live blur under the closing window, faded and scaled like the default animation.
+    pub fn render_effects(
+        &self,
+        ctx: RenderCtx<GlesRenderer>,
+        view_rect: Rectangle<f64, Logical>,
+        scale: Scale<f64>,
+        push: &mut dyn FnMut(ClosingWindowRenderElement),
+    ) {
+        if self.effects.is_empty() || ctx.target.should_block_out(self.block_out_from) {
+            return;
+        }
+
+        let (alpha, zoom) = match &self.anim_state {
+            AnimationState::Waiting { .. } => (1., 1.),
+            AnimationState::Animating(anim) => {
+                let clamped_progress = anim.clamped_value().clamp(0., 1.);
+                let alpha = 1. - clamped_progress as f32;
+                if Shaders::get(ctx.renderer)
+                    .program(ProgramType::Close)
+                    .is_some()
+                {
+                    // A custom shader can do anything; just fade.
+                    (alpha, 1.)
+                } else {
+                    (alpha, ((1. - clamped_progress) / 5. + 0.8).max(0.))
+                }
+            }
+        };
+
+        let center = self.geo_size.to_point().downscale(2.);
+        let mut location = self.pos;
+        location.x -= view_rect.loc.x;
+
+        for elem in &self.effects {
+            let elem = RescaleRenderElement::from_element(
+                elem.clone().with_alpha(alpha),
+                center.to_physical_precise_round(scale),
+                zoom,
+            );
+            let elem = RelocateRenderElement::from_element(
+                elem,
+                location.to_physical_precise_round(scale),
+                Relocate::Relative,
+            );
+            push(elem.into());
         }
     }
 

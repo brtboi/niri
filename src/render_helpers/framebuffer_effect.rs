@@ -26,7 +26,7 @@ pub struct FramebufferEffect {
     commit: CommitCounter,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct FramebufferEffectElement {
     id: Id,
     commit: CommitCounter,
@@ -38,6 +38,8 @@ pub struct FramebufferEffectElement {
     blur_options: Option<BlurOptions>,
     noise: f32,
     saturation: f32,
+    /// Opacity of the drawn effect (for fading along with an animated window).
+    alpha: f32,
 }
 
 #[derive(Debug)]
@@ -89,11 +91,18 @@ impl FramebufferEffect {
             blur_options,
             noise,
             saturation,
+            alpha: 1.,
         }
     }
 }
 
 impl FramebufferEffectElement {
+    /// Multiplies the effect's opacity, e.g. to fade it out with a closing window.
+    pub fn with_alpha(mut self, alpha: f32) -> Self {
+        self.alpha *= alpha;
+        self
+    }
+
     fn compute_uniforms(
         &self,
         crop: Rectangle<f64, Logical>,
@@ -402,7 +411,7 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
             &[],
             // The intermediate texture has the same transform as the frame.
             frame.transformation().invert(),
-            1.,
+            self.alpha,
             program.as_ref(),
             uniforms,
         )

@@ -44,6 +44,18 @@ impl OpenAnimation {
         self.anim.is_done()
     }
 
+    /// Opacity and scale (around the tile center) of the default animation at this point, for
+    /// drawing things that must stay outside the offscreen buffer (real blur) the same way.
+    /// `None` with a custom open shader, which can do anything.
+    pub fn fallback_transform(&self, renderer: &mut GlesRenderer) -> Option<(f32, f64)> {
+        if Shaders::get(renderer).program(ProgramType::Open).is_some() {
+            return None;
+        }
+        let progress = self.anim.value();
+        let clamped_progress = self.anim.clamped_value().clamp(0., 1.);
+        Some((clamped_progress as f32, (progress / 2. + 0.5).max(0.)))
+    }
+
     // We can't depend on view_rect here, because the result of window opening can be snapshot and
     // then rendered elsewhere.
     pub fn render(

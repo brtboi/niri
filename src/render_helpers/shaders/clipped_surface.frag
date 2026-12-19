@@ -56,7 +56,11 @@ void main() {
             float r = min(corner_radius.x, min(half_size.x, half_size.y));
             vec2 q = abs(coords_geo.xy * geo_size - half_size) - (half_size - vec2(r));
             float inside = r - length(max(q, 0.0)) - min(max(q.x, q.y), 0.0);
-            color = color * smoothstep(0.0, feather, inside);
+            // Ease-in (t^2): a faint blurred layer over sharp content already
+            // reads as blurry, so opacity has to start very low for the
+            // blur to look like it builds up evenly.
+            float t = clamp(inside / feather, 0.0, 1.0);
+            color = color * (t * t);
         }
     }
 

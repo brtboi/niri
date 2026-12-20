@@ -1123,6 +1123,7 @@ mod tests {
                     ),
                 },
                 disable_power_key_handling: true,
+                logical_monitor_crossing: false,
                 warp_mouse_to_focus: Some(
                     WarpMouseToFocus {
                         mode: None,

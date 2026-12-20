@@ -3054,6 +3054,115 @@ impl Niri {
         Some((output, pos_within_output))
     }
 
+    /// Moving the pointer from `pos` to `new_pos` across the edge between two touching outputs:
+    /// where it should land so it keeps its physical position along that edge (in mm), like
+    /// LittleBigMouse. Outputs of different sizes/DPIs then line up the way they sit on the desk
+    /// instead of by pixel rows.
+    ///
+    /// Along the shared edge, an output's logical offset from its neighbor is taken as an offset
+    /// in mm at the average mm-per-pixel of the two (symmetric, so going back and forth lands in
+    /// the same place).
+    ///
+    /// Returns `None` to leave the movement to the regular logic: not crossing an edge, nothing
+    /// touching that edge, or an output with an unknown physical size. If something touches the
+    /// edge but there's nothing physically across from the pointer, it stays at the edge.
+    pub fn physical_crossing(
+        &self,
+        pos: Point<f64, Logical>,
+        new_pos: Point<f64, Logical>,
+    ) -> Option<Point<f64, Logical>> {
+        let mm_per_px = |output: &Output, geo: Rectangle<i32, Logical>| -> Option<(f64, f64)> {
+            let size = output.physical_properties().size;
+            let size = output.current_transform().transform_size(Size::<i32, Logical>::from((size.w, size.h)));
+            if size.w <= 0 || size.h <= 0 || geo.size.w <= 0 || geo.size.h <= 0 {
+                return None;
+            }
+            Some((size.w as f64 / geo.size.w as f64, size.h as f64 / geo.size.h as f64))
+        };
+
+        let space = &self.global_space;
+        let a = space.output_under(pos).next()?;
+        let ga = space.output_geometry(a)?;
+        let fa = ga.to_f64();
+        if fa.contains(new_pos) {
+            return None;
+        }
+        let (ka_x, ka_y) = mm_per_px(a, ga)?;
+
+        // Which edge: the axis on which the pointer left.
+        let right = new_pos.x >= fa.loc.x + fa.size.w;
+        let left = new_pos.x < fa.loc.x;
+        let down = new_pos.y >= fa.loc.y + fa.size.h;
+        let up = new_pos.y < fa.loc.y;
+        let horizontal = right || left;
+        if !horizontal && !up && !down {
+            return None;
+        }
+
+        let mut touching = false;
+        for b in space.outputs() {
+            if b == a {
+                continue;
+            }
+            let Some(gb) = space.output_geometry(b) else { continue };
+            let fb = gb.to_f64();
+            let touches = if right {
+                gb.loc.x.abs_diff(ga.loc.x + ga.size.w) <= 1
+            } else if left {
+                (gb.loc.x + gb.size.w).abs_diff(ga.loc.x) <= 1
+            } else if down {
+                gb.loc.y.abs_diff(ga.loc.y + ga.size.h) <= 1
+            } else {
+                (gb.loc.y + gb.size.h).abs_diff(ga.loc.y) <= 1
+            };
+            if !touches {
+                continue;
+            }
+            let Some((kb_x, kb_y)) = mm_per_px(b, gb) else { return None };
+            touching = true;
+
+            let mut out = new_pos;
+            if horizontal {
+                // Along the edge: y. Across: x, scaled to keep the physical distance.
+                let off_mm = (fb.loc.y - fa.loc.y) * (ka_y + kb_y) / 2.;
+                let mm_b = (new_pos.y - fa.loc.y) * ka_y - off_mm;
+                if mm_b < 0. || mm_b >= fb.size.h * kb_y {
+                    continue;
+                }
+                out.y = fb.loc.y + mm_b / kb_y;
+                out.x = if right {
+                    fb.loc.x + (new_pos.x - (fa.loc.x + fa.size.w)) * ka_x / kb_x
+                } else {
+                    fb.loc.x + fb.size.w - (fa.loc.x - new_pos.x) * ka_x / kb_x
+                };
+            } else {
+                let off_mm = (fb.loc.x - fa.loc.x) * (ka_x + kb_x) / 2.;
+                let mm_b = (new_pos.x - fa.loc.x) * ka_x - off_mm;
+                if mm_b < 0. || mm_b >= fb.size.w * kb_x {
+                    continue;
+                }
+                out.x = fb.loc.x + mm_b / kb_x;
+                out.y = if down {
+                    fb.loc.y + (new_pos.y - (fa.loc.y + fa.size.h)) * ka_y / kb_y
+                } else {
+                    fb.loc.y + fb.size.h - (fa.loc.y - new_pos.y) * ka_y / kb_y
+                };
+            }
+            out.x = out.x.clamp(fb.loc.x, fb.loc.x + fb.size.w - 1.);
+            out.y = out.y.clamp(fb.loc.y, fb.loc.y + fb.size.h - 1.);
+            return Some(out);
+        }
+
+        if !touching {
+            return None;
+        }
+        // Something touches this edge, but not across from the pointer: stay on this output.
+        Some(Point::from((
+            new_pos.x.clamp(fa.loc.x, fa.loc.x + fa.size.w - 1.),
+            new_pos.y.clamp(fa.loc.y, fa.loc.y + fa.size.h - 1.),
+        )))
+    }
+
     fn is_inside_hot_corner(&self, output: &Output, pos: Point<f64, Logical>) -> bool {
         let config = self.config.borrow();
         let hot_corners = output

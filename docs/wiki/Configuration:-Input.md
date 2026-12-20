@@ -101,6 +101,7 @@ input {
     }
 
     // disable-power-key-handling
+    // logical-monitor-crossing
     // warp-mouse-to-focus
     // focus-follows-mouse max-scroll-amount="0%"
     // workspace-auto-back-and-forth
@@ -289,6 +290,20 @@ Setting specific to `tablet`:
 ### General Settings
 
 These settings are not specific to a particular input device.
+
+#### `logical-monitor-crossing`
+
+By default (in this fork), the pointer crosses between two touching monitors by physical position, like LittleBigMouse: it keeps its height (or horizontal position) in millimeters along the shared edge, so monitors of different sizes and pixel densities line up the way they sit on the desk.
+Along the shared edge, the logical offset between the two outputs counts as an offset in millimeters at the average size of a pixel of the two.
+Outputs that don't report a physical size cross the regular way.
+
+Set this flag to go back to crossing by logical coordinates.
+
+```kdl
+input {
+    logical-monitor-crossing
+}
+```
 
 #### `disable-power-key-handling`
 

@@ -2478,6 +2478,7 @@ impl State {
             }
             None
         });
+        let in_spatial_grab = matches!(spatial_grab, Some(Some(_)));
         if let Some((output, horizontal)) = spatial_grab.flatten() {
             if let Some(geo) = self.niri.global_space.output_geometry(&output) {
                 let geo = geo.to_f64();
@@ -2488,6 +2489,13 @@ impl State {
                     new_pos.x = new_pos.x.clamp(geo.loc.x, geo.loc.x + geo.size.w - 1.);
                     new_pos.y = (new_pos.y - geo.loc.y).rem_euclid(geo.size.h) + geo.loc.y;
                 }
+            }
+        }
+
+        // Crossing to another output: keep the physical position along the edge.
+        if !in_spatial_grab && !self.niri.config.borrow().input.logical_monitor_crossing {
+            if let Some(p) = self.niri.physical_crossing(pos, new_pos) {
+                new_pos = p;
             }
         }
 

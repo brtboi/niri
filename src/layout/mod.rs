@@ -3354,6 +3354,14 @@ impl<W: LayoutElement> Layout<W> {
                 ActivateWindow::No
             };
 
+            // Where it is on screen now, to slide it across from there (glide_in_from).
+            let moving_id = window
+                .cloned()
+                .or_else(|| mon.workspaces[ws_idx].active_window().map(|w| w.id().clone()));
+            let glide_from = moving_id
+                .map(|id| mon.tiles_global_pos(&[id]))
+                .unwrap_or_default();
+
             let ws = &mut mon.workspaces[ws_idx];
             let transaction = Transaction::new();
             let mut removed = if let Some(window) = window {
@@ -3379,6 +3387,7 @@ impl<W: LayoutElement> Layout<W> {
                 removed.is_full_width,
                 removed.is_floating,
             );
+            mon.glide_in_from(&glide_from);
             if activate.map_smart(|| false) {
                 *active_monitor_idx = new_idx;
             }
@@ -3415,6 +3424,14 @@ impl<W: LayoutElement> Layout<W> {
                 return;
             }
 
+            // Where its windows are on screen now, to slide them across (glide_in_from).
+            let ids: Vec<_> = ws
+                .tiles_with_render_positions()
+                .map(|(tile, _, _)| tile.window().id().clone())
+                .collect();
+            let glide_from = current.tiles_global_pos(&ids);
+            let ws = current.active_workspace();
+
             let Some(column) = ws.remove_active_column() else {
                 return;
             };
@@ -3423,6 +3440,9 @@ impl<W: LayoutElement> Layout<W> {
                 .unwrap_or(monitors[new_idx].active_workspace_idx)
                 .min(monitors[new_idx].workspaces.len() - 1);
             self.add_column_by_idx(new_idx, workspace_idx, column, activate);
+            if let MonitorSet::Normal { monitors, .. } = &mut self.monitor_set {
+                monitors[new_idx].glide_in_from(&glide_from);
+            }
         }
     }
 

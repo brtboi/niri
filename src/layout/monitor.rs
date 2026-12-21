@@ -958,6 +958,59 @@ impl<W: LayoutElement> Monitor<W> {
         self.carry_workspace = Some(ws.id());
     }
 
+    /// Where these windows' tiles are on screen right now, in global coordinates (this
+    /// output's location plus the position on it). Only visible ones, and none in the
+    /// overview. See `glide_in_from`.
+    pub fn tiles_global_pos(&self, ids: &[W::Id]) -> Vec<(W::Id, Point<f64, Logical>)> {
+        if self.overview_open || self.overview_progress.is_some() {
+            return Vec::new();
+        }
+        let out = self.output.current_location().to_f64();
+        let mut res = Vec::new();
+        for (ws, geo) in self.workspaces_with_render_geo() {
+            for (tile, pos, _) in ws.tiles_with_render_positions() {
+                let id = tile.window().id();
+                if ids.contains(id) {
+                    res.push((id.clone(), out + geo.loc + pos));
+                }
+            }
+        }
+        res
+    }
+
+    /// Makes windows that were just moved here from another monitor slide in from where they
+    /// were (`from`, global coordinates from `tiles_global_pos`), so they seem to cross the
+    /// edge between the monitors, from whichever side the other one is on. Like a reorder:
+    /// the window-movement spring, lifted a little meanwhile. If this monitor is switching
+    /// workspaces to show them, they're carried instead (see `carry`).
+    pub fn glide_in_from(&mut self, from: &[(W::Id, Point<f64, Logical>)]) {
+        if from.is_empty() || self.overview_open || self.overview_progress.is_some() {
+            return;
+        }
+        let out = self.output.current_location().to_f64();
+        if matches!(self.workspace_switch, Some(WorkspaceSwitch::Animation(_))) {
+            for (id, p) in from {
+                self.carry(id, *p - out);
+            }
+            return;
+        }
+        let config = self.options.animations.window_movement.0;
+        if config.off {
+            return;
+        }
+        let idx = self.active_workspace_idx;
+        let Some(geo) = self.workspaces_render_geo().nth(idx) else {
+            return;
+        };
+        let ws = &mut self.workspaces[idx];
+        for (tile, pos) in ws.tiles_with_render_positions_mut(true) {
+            if let Some((_, p)) = from.iter().find(|(id, _)| id == tile.window().id()) {
+                tile.animate_move_from(*p - (out + geo.loc + pos));
+                tile.animate_pulse(config, 0.06, 420);
+            }
+        }
+    }
+
     /// The workspace a window is being carried into, while that's still playing.
     fn active_carry_workspace(&self) -> Option<WorkspaceId> {
         self.carry_workspace

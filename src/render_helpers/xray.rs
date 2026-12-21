@@ -259,7 +259,7 @@ impl Xray {
 }
 
 impl XrayElement {
-    fn compute_uniforms(&self) -> [Uniform<'static>; 9] {
+    fn compute_uniforms(&self) -> [Uniform<'static>; 10] {
         [
             Uniform::new("niri_scale", self.scale),
             Uniform::new("geo_size", <[f32; 2]>::from(self.clip_geo_size)),
@@ -272,6 +272,7 @@ impl XrayElement {
             // would stick.
             Uniform::new("feather", 0f32),
             Uniform::new("max_brightness", 0f32),
+            Uniform::new("min_brightness", 0f32),
         ]
     }
 }

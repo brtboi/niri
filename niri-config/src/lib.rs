@@ -1880,6 +1880,7 @@ mod tests {
                         saturation: None,
                         feather: None,
                         max_brightness: None,
+                        min_brightness: None,
                     },
                     popups: PopupsRule {
                         opacity: None,
@@ -1891,6 +1892,7 @@ mod tests {
                             saturation: None,
                             feather: None,
                             max_brightness: None,
+                            min_brightness: None,
                         },
                     },
                 },
@@ -1935,6 +1937,7 @@ mod tests {
                         saturation: None,
                         feather: None,
                         max_brightness: None,
+                        min_brightness: None,
                     },
                     popups: PopupsRule {
                         opacity: None,
@@ -1946,6 +1949,7 @@ mod tests {
                             saturation: None,
                             feather: None,
                             max_brightness: None,
+                            min_brightness: None,
                         },
                     },
                 },

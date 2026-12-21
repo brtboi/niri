@@ -121,6 +121,7 @@ impl Shaders {
                     UniformName::new("bg_color", UniformType::_4f),
                     UniformName::new("feather", UniformType::_1f),
                     UniformName::new("max_brightness", UniformType::_1f),
+                    UniformName::new("min_brightness", UniformType::_1f),
                 ],
             )
             .map_err(|err| {

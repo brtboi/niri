@@ -1069,6 +1069,8 @@ pub struct BackgroundEffectRule {
     pub feather: Option<FloatOrInt<0, 1000>>,
     #[knuffel(child, unwrap(argument))]
     pub max_brightness: Option<FloatOrInt<0, 1>>,
+    #[knuffel(child, unwrap(argument))]
+    pub min_brightness: Option<FloatOrInt<0, 1>>,
 }
 
 /// Resolved background effect rule.
@@ -1100,6 +1102,12 @@ pub struct BackgroundEffect {
     /// knee: dark backgrounds are untouched, white ones are toned down to about this, so light
     /// text on top stays readable.
     pub max_brightness: Option<f64>,
+
+    /// Floor on the brightness of a non-xray effect's background (0..1 luminance). When set,
+    /// the background's brightness is squeezed into `min_brightness..max_brightness` (max 1 if
+    /// unset), linearly, keeping each pixel's hue and as much of its colorfulness as fits: black
+    /// is lifted, white toned down, so the effect looks about the same over anything.
+    pub min_brightness: Option<f64>,
 }
 
 impl MergeWith<BackgroundEffectRule> for BackgroundEffect {
@@ -1120,6 +1128,10 @@ impl MergeWith<BackgroundEffectRule> for BackgroundEffect {
 
         if let Some(x) = part.max_brightness {
             self.max_brightness = Some(x.0);
+        }
+
+        if let Some(x) = part.min_brightness {
+            self.min_brightness = Some(x.0);
         }
     }
 }

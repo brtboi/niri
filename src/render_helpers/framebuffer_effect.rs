@@ -42,6 +42,8 @@ pub struct FramebufferEffectElement {
     feather: f32,
     /// Background brightness cap (0 = off).
     max_brightness: f32,
+    /// Background brightness floor (0 = off; set: squeeze into min..max).
+    min_brightness: f32,
     /// Opacity of the drawn effect (for fading along with an animated window).
     alpha: f32,
 }
@@ -76,6 +78,7 @@ impl FramebufferEffect {
         saturation: f32,
         feather: f32,
         max_brightness: f32,
+        min_brightness: f32,
     ) -> FramebufferEffectElement {
         let (clip_geo, corner_radius) = params
             .clip
@@ -99,6 +102,7 @@ impl FramebufferEffect {
             saturation,
             feather,
             max_brightness,
+            min_brightness,
             alpha: 1.,
         }
     }
@@ -115,7 +119,7 @@ impl FramebufferEffectElement {
         &self,
         crop: Rectangle<f64, Logical>,
         transform: Transform,
-    ) -> [Uniform<'static>; 9] {
+    ) -> [Uniform<'static>; 10] {
         let offset = crop.loc - (self.clip_geo.loc - self.geometry.loc);
         let offset = Vec2::new(offset.x as f32, offset.y as f32);
         let crop_size = Vec2::new(crop.size.w as f32, crop.size.h as f32);
@@ -143,6 +147,7 @@ impl FramebufferEffectElement {
             Uniform::new("bg_color", [0f32, 0., 0., 0.]),
             Uniform::new("feather", self.feather),
             Uniform::new("max_brightness", self.max_brightness),
+            Uniform::new("min_brightness", self.min_brightness),
         ]
     }
 }

@@ -38,6 +38,7 @@ pub struct Options {
     pub saturation: Option<f64>,
     pub feather: Option<f64>,
     pub max_brightness: Option<f64>,
+    pub min_brightness: Option<f64>,
 }
 
 impl Options {
@@ -130,6 +131,7 @@ impl BackgroundEffect {
             saturation: effect.saturation,
             feather: effect.feather,
             max_brightness: effect.max_brightness,
+            min_brightness: effect.min_brightness,
         };
 
         // If we have some background effect but xray wasn't explicitly set, default it to true
@@ -174,6 +176,12 @@ impl BackgroundEffect {
         let max_brightness = self
             .options
             .max_brightness
+            .filter(|_| !self.options.xray)
+            .unwrap_or(0.)
+            .clamp(0., 1.) as f32;
+        let min_brightness = self
+            .options
+            .min_brightness
             .filter(|_| !self.options.xray)
             .unwrap_or(0.)
             .clamp(0., 1.) as f32;
@@ -234,7 +242,16 @@ impl BackgroundEffect {
             // Render non-xray effect.
             let elem = self
                 .nonxray
-                .render(ns, params, blur_options, noise, saturation, feather, max_brightness);
+                .render(
+                ns,
+                params,
+                blur_options,
+                noise,
+                saturation,
+                feather,
+                max_brightness,
+                min_brightness,
+            );
             push(elem.into());
         }
     }

@@ -1881,6 +1881,7 @@ mod tests {
                         feather: None,
                         max_brightness: None,
                         min_brightness: None,
+                        region_corner_radius: None,
                     },
                     popups: PopupsRule {
                         opacity: None,
@@ -1893,6 +1894,7 @@ mod tests {
                             feather: None,
                             max_brightness: None,
                             min_brightness: None,
+                            region_corner_radius: None,
                         },
                     },
                 },
@@ -1938,6 +1940,7 @@ mod tests {
                         feather: None,
                         max_brightness: None,
                         min_brightness: None,
+                        region_corner_radius: None,
                     },
                     popups: PopupsRule {
                         opacity: None,
@@ -1950,6 +1953,7 @@ mod tests {
                             feather: None,
                             max_brightness: None,
                             min_brightness: None,
+                            region_corner_radius: None,
                         },
                     },
                 },

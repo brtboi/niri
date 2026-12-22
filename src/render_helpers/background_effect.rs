@@ -39,6 +39,7 @@ pub struct Options {
     pub feather: Option<f64>,
     pub max_brightness: Option<f64>,
     pub min_brightness: Option<f64>,
+    pub region_corner_radius: Option<f64>,
 }
 
 impl Options {
@@ -132,6 +133,7 @@ impl BackgroundEffect {
             feather: effect.feather,
             max_brightness: effect.max_brightness,
             min_brightness: effect.min_brightness,
+            region_corner_radius: effect.region_corner_radius,
         };
 
         // If we have some background effect but xray wasn't explicitly set, default it to true
@@ -185,6 +187,53 @@ impl BackgroundEffect {
             .filter(|_| !self.options.xray)
             .unwrap_or(0.)
             .clamp(0., 1.) as f32;
+        // Rounded pieces (non-xray only): one effect per connected group of region rects, clipped
+        // to the group's bounding box with rounded corners.
+        let region_radius = self
+            .options
+            .region_corner_radius
+            .filter(|r| *r > 0. && !self.options.xray && feather == 0.)
+            .map(|r| r as f32);
+        if let (Some(radius), Some(region)) = (region_radius, params.subregion.as_ref()) {
+            let rects: Vec<_> = region.iter().collect();
+            let blur = self.options.blur && !self.blur_config.off;
+            let blur_options = blur.then_some(BlurOptions::from(self.blur_config));
+            let noise = if blur { self.blur_config.noise } else { 0. };
+            let noise = self.options.noise.unwrap_or(noise) as f32;
+            let saturation = if blur { self.blur_config.saturation } else { 1. };
+            let saturation = self.options.saturation.unwrap_or(saturation) as f32;
+            for (i, (lo, hi)) in region_components(&rects).into_iter().enumerate() {
+                let bbox = Rectangle::new(lo, (hi - lo).to_size());
+                let Some(bbox) = bbox.intersection(params.geometry) else {
+                    continue;
+                };
+                if bbox.size.w < 1. || bbox.size.h < 1. {
+                    continue;
+                }
+                let corner = CornerRadius::from(radius).fit_to(bbox.size.w as f32, bbox.size.h as f32);
+                let piece = RenderParams {
+                    geometry: bbox,
+                    subregion: None,
+                    clip: Some((bbox, corner)),
+                    scale: params.scale,
+                };
+                // Each piece needs its own element id (its own framebuffer cache).
+                let piece_ns = ns.unwrap_or(0) * 4096 + 1 + i;
+                let elem = self.nonxray.render(
+                    Some(piece_ns),
+                    piece,
+                    blur_options,
+                    noise,
+                    saturation,
+                    0.,
+                    max_brightness,
+                    min_brightness,
+                );
+                push(elem.into());
+            }
+            return;
+        }
+
         if feather > 0. {
             let bbox = params.subregion.as_ref().and_then(|region| {
                 region.iter().fold(None, |acc: Option<(Point<f64, Logical>, Point<f64, Logical>)>, (a, b)| {
@@ -381,4 +430,54 @@ pub fn render_for_tile(
         let xray_pos = xray_pos.offset(params.geometry.loc - geometry.loc);
         background_effect.render(ctx, ns, params, xray_pos, push);
     });
+}
+
+/// Bounding boxes of the connected groups of `rects` (corner pairs): rects that overlap or share an
+/// edge (with some overlap along it) are in the same group.
+fn region_components(
+    rects: &[(Point<f64, Logical>, Point<f64, Logical>)],
+) -> Vec<(Point<f64, Logical>, Point<f64, Logical>)> {
+    const EPS: f64 = 0.01;
+    let n = rects.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let touch = |a: &(Point<f64, Logical>, Point<f64, Logical>),
+                 b: &(Point<f64, Logical>, Point<f64, Logical>)| {
+        let x_overlap = a.0.x < b.1.x - EPS && b.0.x < a.1.x - EPS;
+        let y_overlap = a.0.y < b.1.y - EPS && b.0.y < a.1.y - EPS;
+        let x_touch = a.0.x <= b.1.x + EPS && b.0.x <= a.1.x + EPS;
+        let y_touch = a.0.y <= b.1.y + EPS && b.0.y <= a.1.y + EPS;
+        (x_overlap && y_touch) || (y_overlap && x_touch)
+    };
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if touch(&rects[i], &rects[j]) {
+                let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                if a != b {
+                    parent[a] = b;
+                }
+            }
+        }
+    }
+    let mut boxes: Vec<(usize, (Point<f64, Logical>, Point<f64, Logical>))> = Vec::new();
+    for i in 0..n {
+        let root = find(&mut parent, i);
+        let (lo, hi) = rects[i];
+        if let Some((_, (blo, bhi))) = boxes.iter_mut().find(|(r, _)| *r == root) {
+            *blo = Point::new(blo.x.min(lo.x), blo.y.min(lo.y));
+            *bhi = Point::new(bhi.x.max(hi.x), bhi.y.max(hi.y));
+        } else {
+            boxes.push((root, (lo, hi)));
+        }
+    }
+    // Stable order (by position), so a piece keeps its element id from frame to frame.
+    let mut out: Vec<_> = boxes.into_iter().map(|(_, b)| b).collect();
+    out.sort_by(|a, b| a.0.y.total_cmp(&b.0.y).then(a.0.x.total_cmp(&b.0.x)));
+    out
 }

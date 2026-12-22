@@ -1071,6 +1071,8 @@ pub struct BackgroundEffectRule {
     pub max_brightness: Option<FloatOrInt<0, 1>>,
     #[knuffel(child, unwrap(argument))]
     pub min_brightness: Option<FloatOrInt<0, 1>>,
+    #[knuffel(child, unwrap(argument))]
+    pub region_corner_radius: Option<FloatOrInt<0, 1000>>,
 }
 
 /// Resolved background effect rule.
@@ -1108,6 +1110,13 @@ pub struct BackgroundEffect {
     /// unset), linearly, keeping each pixel's hue and as much of its colorfulness as fits: black
     /// is lifted, white toned down, so the effect looks about the same over anything.
     pub min_brightness: Option<f64>,
+
+    /// Rounds each separate piece of the surface's blur region: a non-xray effect is drawn once
+    /// per connected group of region rectangles, clipped to that group's bounding box with this
+    /// corner radius (antialiased), instead of following the region's rectangles exactly. For
+    /// clients that blur behind several rounded cards: they send each card as a plain rectangle,
+    /// and the corners come out smooth instead of a staircase of rectangles.
+    pub region_corner_radius: Option<f64>,
 }
 
 impl MergeWith<BackgroundEffectRule> for BackgroundEffect {
@@ -1132,6 +1141,10 @@ impl MergeWith<BackgroundEffectRule> for BackgroundEffect {
 
         if let Some(x) = part.min_brightness {
             self.min_brightness = Some(x.0);
+        }
+
+        if let Some(x) = part.region_corner_radius {
+            self.region_corner_radius = Some(x.0);
         }
     }
 }

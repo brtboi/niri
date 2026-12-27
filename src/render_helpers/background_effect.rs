@@ -40,6 +40,8 @@ pub struct Options {
     pub max_brightness: Option<f64>,
     pub min_brightness: Option<f64>,
     pub region_corner_radius: Option<f64>,
+    pub blur_passes: Option<u8>,
+    pub blur_offset: Option<f64>,
 }
 
 impl Options {
@@ -134,6 +136,8 @@ impl BackgroundEffect {
             max_brightness: effect.max_brightness,
             min_brightness: effect.min_brightness,
             region_corner_radius: effect.region_corner_radius,
+            blur_passes: effect.blur_passes,
+            blur_offset: effect.blur_offset,
         };
 
         // If we have some background effect but xray wasn't explicitly set, default it to true
@@ -154,6 +158,19 @@ impl BackgroundEffect {
 
     pub fn is_visible(&self) -> bool {
         self.options.is_visible()
+    }
+
+    /// Global blur strength, or this surface's own (`blur-passes` / `blur-offset`). Only used for
+    /// the non-xray effect; the xray background blur is shared.
+    fn blur_options(&self) -> BlurOptions {
+        let mut opts = BlurOptions::from(self.blur_config);
+        if let Some(p) = self.options.blur_passes {
+            opts.passes = p.clamp(1, 8);
+        }
+        if let Some(o) = self.options.blur_offset {
+            opts.offset = o;
+        }
+        opts
     }
 
     pub fn render(
@@ -197,7 +214,7 @@ impl BackgroundEffect {
         if let (Some(radius), Some(region)) = (region_radius, params.subregion.as_ref()) {
             let rects: Vec<_> = region.iter().collect();
             let blur = self.options.blur && !self.blur_config.off;
-            let blur_options = blur.then_some(BlurOptions::from(self.blur_config));
+            let blur_options = blur.then_some(self.blur_options());
             let noise = if blur { self.blur_config.noise } else { 0. };
             let noise = self.options.noise.unwrap_or(noise) as f32;
             let saturation = if blur { self.blur_config.saturation } else { 1. };
@@ -262,7 +279,7 @@ impl BackgroundEffect {
         // Use noise/saturation from options, falling back to blur defaults if blurred, and
         // to no effect if not blurred.
         let blur = self.options.blur && !self.blur_config.off;
-        let blur_options = blur.then_some(BlurOptions::from(self.blur_config));
+        let blur_options = blur.then_some(self.blur_options());
         let noise = if blur { self.blur_config.noise } else { 0. };
         let noise = self.options.noise.unwrap_or(noise) as f32;
         let saturation = if blur {

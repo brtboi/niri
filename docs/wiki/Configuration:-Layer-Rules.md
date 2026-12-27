@@ -242,6 +242,7 @@ Override the background effect options for this surface.
 - `max-brightness`: cap on the brightness (`0`–`1` luminance) of a non-xray effect's background, with a soft knee: dark backgrounds are untouched, white ones are toned down to about this, so light text on top stays readable.
 - `min-brightness`: floor on the brightness (`0`–`1`) of a non-xray effect's background. When set, the background's brightness is squeezed into `min-brightness`–`max-brightness` (`1` if unset) linearly, keeping its hues and colorfulness: black is lifted, white toned down, so the effect looks about the same over anything (like macOS materials).
 - `region-corner-radius`: rounds each separate piece of the blur region requested by the surface (non-xray only). The effect is drawn once per connected group of region rectangles, clipped to that group's bounding box with this corner radius, antialiased. For clients that blur behind several rounded cards: send each card as a plain rectangle and the corners come out smooth instead of as a staircase of rectangles.
+- `blur-passes`, `blur-offset`: blur strength for this surface, overriding the global `blur {}` ones (non-xray only; the xray background blur is shared by everything). Each pass halves the image, so the blur radius is about `offset × 2^passes` px.
 
 See the [window effects page](./Window-Effects.md) for an overview of background effects.
 

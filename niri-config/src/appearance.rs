@@ -1073,6 +1073,10 @@ pub struct BackgroundEffectRule {
     pub min_brightness: Option<FloatOrInt<0, 1>>,
     #[knuffel(child, unwrap(argument))]
     pub region_corner_radius: Option<FloatOrInt<0, 1000>>,
+    #[knuffel(child, unwrap(argument))]
+    pub blur_passes: Option<u8>,
+    #[knuffel(child, unwrap(argument))]
+    pub blur_offset: Option<FloatOrInt<0, 100>>,
 }
 
 /// Resolved background effect rule.
@@ -1117,6 +1121,12 @@ pub struct BackgroundEffect {
     /// clients that blur behind several rounded cards: they send each card as a plain rectangle,
     /// and the corners come out smooth instead of a staircase of rectangles.
     pub region_corner_radius: Option<f64>,
+
+    /// Blur strength for this surface, overriding `blur { passes offset }` (non-xray only: the
+    /// xray blur of the background is shared by every surface). Each pass halves the image, so
+    /// the blur radius is roughly `offset * 2^passes` px.
+    pub blur_passes: Option<u8>,
+    pub blur_offset: Option<f64>,
 }
 
 impl MergeWith<BackgroundEffectRule> for BackgroundEffect {
@@ -1145,6 +1155,14 @@ impl MergeWith<BackgroundEffectRule> for BackgroundEffect {
 
         if let Some(x) = part.region_corner_radius {
             self.region_corner_radius = Some(x.0);
+        }
+
+        if let Some(x) = part.blur_passes {
+            self.blur_passes = Some(x);
+        }
+
+        if let Some(x) = part.blur_offset {
+            self.blur_offset = Some(x.0);
         }
     }
 }

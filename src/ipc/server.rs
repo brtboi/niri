@@ -932,6 +932,32 @@ impl State {
         server.send_event(event);
     }
 
+    pub fn ipc_refresh_magnifier(&mut self) {
+        let Some(server) = &self.niri.ipc_server else {
+            return;
+        };
+        let mut state = server.event_stream_state.borrow_mut();
+        let zoom = self.niri.magnifier_zoom;
+        if state.magnifier.zoom == zoom {
+            return;
+        }
+
+        let event = Event::MagnifierChanged { zoom };
+        state.apply(event.clone());
+        server.send_event(event);
+    }
+
+    pub fn ipc_touchpad_hold(&mut self, fingers: u32) {
+        let Some(server) = &self.niri.ipc_server else {
+            return;
+        };
+        let mut state = server.event_stream_state.borrow_mut();
+
+        let event = Event::TouchpadHoldStarted { fingers };
+        state.apply(event.clone());
+        server.send_event(event);
+    }
+
     pub fn ipc_screenshot_taken(&mut self, path: Option<String>) {
         let Some(server) = &self.niri.ipc_server else {
             return;

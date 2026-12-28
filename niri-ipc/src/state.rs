@@ -49,6 +49,9 @@ pub struct EventStreamState {
 
     /// State of screencasts.
     pub casts: CastsState,
+
+    /// State of the screen magnifier.
+    pub magnifier: MagnifierState,
 }
 
 /// The workspaces state communicated over the event stream.
@@ -79,6 +82,13 @@ pub struct OverviewState {
     pub is_open: bool,
 }
 
+/// The screen magnifier state communicated over the event stream.
+#[derive(Debug, Default)]
+pub struct MagnifierState {
+    /// Its zoom while it's on; `None` when it's off.
+    pub zoom: Option<f64>,
+}
+
 /// The config state communicated over the event stream.
 #[derive(Debug, Default)]
 pub struct ConfigState {
@@ -102,6 +112,7 @@ impl EventStreamStatePart for EventStreamState {
         events.extend(self.overview.replicate());
         events.extend(self.config.replicate());
         events.extend(self.casts.replicate());
+        events.extend(self.magnifier.replicate());
         events
     }
 
@@ -112,6 +123,7 @@ impl EventStreamStatePart for EventStreamState {
         let event = self.overview.apply(event)?;
         let event = self.config.apply(event)?;
         let event = self.casts.apply(event)?;
+        let event = self.magnifier.apply(event)?;
         Some(event)
     }
 }
@@ -273,6 +285,22 @@ impl EventStreamStatePart for OverviewState {
         match event {
             Event::OverviewOpenedOrClosed { is_open } => {
                 self.is_open = is_open;
+            }
+            event => return Some(event),
+        }
+        None
+    }
+}
+
+impl EventStreamStatePart for MagnifierState {
+    fn replicate(&self) -> Vec<Event> {
+        vec![Event::MagnifierChanged { zoom: self.zoom }]
+    }
+
+    fn apply(&mut self, event: Event) -> Option<Event> {
+        match event {
+            Event::MagnifierChanged { zoom } => {
+                self.zoom = zoom;
             }
             event => return Some(event),
         }

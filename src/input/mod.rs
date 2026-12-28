@@ -2259,6 +2259,22 @@ impl State {
                     self.niri.queue_redraw_all();
                 }
             }
+            Action::ToggleMagnifier => {
+                self.niri.magnifier_zoom = match self.niri.magnifier_zoom {
+                    Some(_) => None,
+                    None => Some(self.niri.magnifier_last_zoom),
+                };
+                self.niri.queue_redraw_all();
+                self.ipc_refresh_magnifier();
+            }
+            Action::MagnifierZoomIn => {
+                self.niri.zoom_magnifier(1.25);
+                self.ipc_refresh_magnifier();
+            }
+            Action::MagnifierZoomOut => {
+                self.niri.zoom_magnifier(0.8);
+                self.ipc_refresh_magnifier();
+            }
             Action::ToggleWindowUrgent(id) => {
                 let window = self
                     .niri
@@ -4002,6 +4018,10 @@ impl State {
     }
 
     fn on_gesture_hold_begin<I: InputBackend>(&mut self, event: I::GestureHoldBeginEvent) {
+        // For clients that can't see pointer-gestures hold events (Qt): fingers came to rest,
+        // stop your scroll momentum.
+        self.ipc_touchpad_hold(event.fingers());
+
         let serial = SERIAL_COUNTER.next_serial();
         let pointer = self.niri.seat.get_pointer().unwrap();
 

@@ -488,6 +488,13 @@ pub fn handle_msg(mut msg: Msg, json: bool) -> anyhow::Result<()> {
                         };
                         println!("Config loaded {status}");
                     }
+                    Event::MagnifierChanged { zoom } => match zoom {
+                        Some(zoom) => println!("Magnifier on, zoom {zoom}"),
+                        None => println!("Magnifier off"),
+                    },
+                    Event::TouchpadHoldStarted { fingers } => {
+                        println!("Touchpad hold started: {fingers} fingers");
+                    }
                     Event::ScreenshotCaptured { path } => {
                         let mut parts = vec![];
                         parts.push("copied to clipboard".to_string());

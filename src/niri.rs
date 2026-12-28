@@ -157,7 +157,7 @@ use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
 use crate::render_helpers::surface::push_elements_from_surface_tree;
-use crate::render_helpers::texture::TextureBuffer;
+use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
 use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::{
     encompassing_geo, render_to_dmabuf, render_to_encompassing_texture, render_to_shm,
@@ -356,6 +356,10 @@ pub struct Niri {
     /// which passes it down through grabs, which decide what to do with it as they see fit.
     pub pointer_contents: PointContents,
     pub pointer_visibility: PointerVisibility,
+    /// Screen magnifier zoom while it's on (ToggleMagnifier); off is None.
+    pub magnifier_zoom: Option<f64>,
+    /// The zoom it comes back at when turned on again.
+    pub magnifier_last_zoom: f64,
     pub pointer_inactivity_timer: Option<RegistrationToken>,
     /// Whether the pointer inactivity timer got reset this event loop iteration.
     ///
@@ -2575,6 +2579,8 @@ impl Niri {
             dnd_icon: None,
             pointer_contents: PointContents::default(),
             pointer_visibility: PointerVisibility::Visible,
+            magnifier_zoom: None,
+            magnifier_last_zoom: 2.,
             pointer_inactivity_timer: None,
             pointer_inactivity_timer_got_reset: false,
             notified_activity_this_iteration: false,
@@ -4293,9 +4299,126 @@ impl Niri {
         let state = self.output_state.get(output).unwrap();
         ctx.xray = Some(&state.xray);
 
-        self.render_inner(ctx, output, include_pointer, push);
+        // The screen magnifier (only on the real output, not in screenshots or screencasts): the
+        // pointer, then the lens over everything else.
+        let magnify = ctx.target == RenderTarget::Output
+            && include_pointer
+            && self.magnifier_zoom.is_some()
+            && !self.is_locked();
+        if magnify {
+            if self.pointer_visibility.is_visible() {
+                self.render_pointer(ctx.renderer, output, &mut |elem| push(elem.into()));
+            }
+            self.render_magnifier(ctx.r(), output, push);
+            self.render_inner(ctx, output, false, push);
+        } else {
+            self.render_inner(ctx, output, include_pointer, push);
+        }
 
         self.clear_xray_elements(output);
+    }
+
+    pub fn zoom_magnifier(&mut self, step: f64) {
+        let zoom = (self.magnifier_zoom.unwrap_or(self.magnifier_last_zoom) * step).clamp(1.25, 8.);
+        self.magnifier_last_zoom = zoom;
+        self.magnifier_zoom = Some(zoom);
+        self.queue_redraw_all();
+    }
+
+    /// The screen magnifier's lens: a box centered on the pointer showing what's under it
+    /// `magnifier_zoom` times bigger, rendered crisp (the scene is drawn again at the zoomed scale
+    /// into a lens-sized texture, not a blown-up copy of the screen).
+    fn render_magnifier<R: NiriRenderer>(
+        &self,
+        mut ctx: RenderCtx<R>,
+        output: &Output,
+        push: &mut dyn FnMut(OutputRenderElements<R>),
+    ) {
+        let _span = tracy_client::span!("Niri::render_magnifier");
+        let Some(zoom) = self.magnifier_zoom else {
+            return;
+        };
+        let Some(output_geo) = self.global_space.output_geometry(output) else {
+            return;
+        };
+        let pointer_pos = self
+            .tablet_cursor_location
+            .unwrap_or_else(|| self.seat.get_pointer().unwrap().current_location());
+        if !output_geo.to_f64().contains(pointer_pos) {
+            return;
+        }
+        let pos = pointer_pos - output_geo.loc.to_f64();
+        let out = output_geo.size.to_f64();
+        let scale = Scale::from(output.current_scale().fractional_scale());
+
+        // Lens size (logical), kept on the output; what it shows is centered on the pointer.
+        let lens = Size::<f64, Logical>::from((440f64.min(out.w), 280f64.min(out.h)));
+        let lens_loc = Point::<f64, Logical>::from((
+            (pos.x - lens.w / 2.).clamp(0., out.w - lens.w),
+            (pos.y - lens.h / 2.).clamp(0., out.h - lens.h),
+        ));
+        let lens_loc = lens_loc.to_physical_precise_round(scale).to_logical(scale);
+        let lens_px = lens.to_physical_precise_round(scale);
+
+        // The scene, drawn at scale * zoom, shifted so the pointer lands at the lens center.
+        let mut elements = Vec::new();
+        self.render_inner(ctx.as_gles(), output, false, &mut |elem| elements.push(elem));
+        let zscale = Scale::from(scale.x * zoom);
+        let center = Point::<f64, Logical>::from((lens.w / 2., lens.h / 2.)).to_physical(scale);
+        let shift = pos.to_physical(zscale) - center;
+        let shift = Point::<i32, Physical>::from((shift.x.round() as i32, shift.y.round() as i32));
+        let elements = elements
+            .iter()
+            .rev()
+            .map(|elem| RelocateRenderElement::from_element(elem, shift.upscale(-1), Relocate::Relative));
+
+        let renderer = ctx.renderer.as_gles_renderer();
+        let texture = match render_to_texture(
+            renderer,
+            lens_px,
+            zscale,
+            Transform::Normal,
+            Fourcc::Abgr8888,
+            elements,
+        ) {
+            Ok((texture, _sync)) => texture,
+            Err(err) => {
+                warn!("error rendering the magnifier: {err:?}");
+                return;
+            }
+        };
+        let buffer = TextureBuffer::from_texture(renderer, texture, scale, Transform::Normal, vec![]);
+
+        // Frame: 2 px light inside 1 px dark, so it shows on any background.
+        let b = 1. / scale.x * scale.x.ceil();
+        for (inset, width, color) in [(0., b, [0., 0., 0., 0.45]), (b, 2. * b, [1., 1., 1., 0.85])] {
+            let x0 = lens_loc.x + inset;
+            let y0 = lens_loc.y + inset;
+            let w = lens.w - inset * 2.;
+            let h = lens.h - inset * 2.;
+            let c = Color32F::new(color[0], color[1], color[2], color[3]);
+            for (loc, size) in [
+                ((x0, y0), (w, width)),
+                ((x0, y0 + h - width), (w, width)),
+                ((x0, y0 + width), (width, h - width * 2.)),
+                ((x0 + w - width, y0 + width), (width, h - width * 2.)),
+            ] {
+                let buf = SolidColorBuffer::new(size, c);
+                push(SolidColorRenderElement::from_buffer(&buf, loc, 1., Kind::Unspecified).into());
+            }
+        }
+
+        push(
+            PrimaryGpuTextureRenderElement(TextureRenderElement::from_texture_buffer(
+                buffer,
+                lens_loc,
+                1.,
+                None,
+                None,
+                Kind::Unspecified,
+            ))
+            .into(),
+        );
     }
 
     fn render_inner<R: NiriRenderer>(

@@ -914,6 +914,12 @@ pub enum Action {
     OpenOverview {},
     /// Close the Overview.
     CloseOverview {},
+    /// Toggle the screen magnifier: a box around the cursor showing what's under it zoomed in.
+    ToggleMagnifier {},
+    /// Zoom the screen magnifier in.
+    MagnifierZoomIn {},
+    /// Zoom the screen magnifier out.
+    MagnifierZoomOut {},
     /// Toggle urgent status of a window.
     ToggleWindowUrgent {
         /// Id of the window to toggle urgent.
@@ -1678,6 +1684,19 @@ pub enum Event {
         ///
         /// For example, the config file couldn't be parsed.
         failed: bool,
+    },
+    /// The screen magnifier was turned on or off, or zoomed.
+    MagnifierChanged {
+        /// Its zoom while it's on; `None` when it's off.
+        zoom: Option<f64>,
+    },
+    /// Fingers came to rest on a touchpad (a libinput hold gesture began).
+    ///
+    /// Clients that scroll with their own momentum can stop it here, like GTK does with the
+    /// pointer-gestures hold events.
+    TouchpadHoldStarted {
+        /// Number of fingers on the touchpad.
+        fingers: u32,
     },
     /// A screenshot was captured.
     ScreenshotCaptured {

@@ -3,12 +3,19 @@ use std::iter::zip;
 use std::rc::Rc;
 use std::time::Duration;
 
+use std::collections::HashMap;
+
+use glam::{Mat3, Vec2};
+use niri_config::animations::{SwitchTimeline, SwitchTrack};
 use niri_config::{CornerRadius, LayoutPart};
 use smithay::backend::renderer::element::utils::{
     CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement,
 };
+use smithay::backend::renderer::element::{Element as _, Kind};
+use smithay::backend::renderer::gles::{GlesRenderer, Uniform};
+use smithay::backend::renderer::Texture as _;
 use smithay::output::Output;
-use smithay::utils::{Logical, Point, Rectangle, Size};
+use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 
 use super::insert_hint_element::{InsertHintElement, InsertHintRenderElement};
 use super::scrolling::{Column, ColumnWidth};
@@ -21,7 +28,10 @@ use super::{compute_overview_zoom, ActivateWindow, HitType, LayoutElement, Optio
 use crate::animation::{Animation, Clock};
 use crate::input::swipe_tracker::SwipeTracker;
 use crate::niri_render_elements;
+use crate::render_helpers::offscreen::OffscreenBuffer;
 use crate::render_helpers::renderer::NiriRenderer;
+use crate::render_helpers::shader_element::ShaderRenderElement;
+use crate::render_helpers::shaders::{mat3_uniform, ProgramType, Shaders};
 use crate::render_helpers::shadow::ShadowRenderElement;
 use crate::render_helpers::solid_color::SolidColorRenderElement;
 use crate::render_helpers::xray::XrayPos;
@@ -74,6 +84,10 @@ pub struct Monitor<W: LayoutElement> {
     /// the switch to it plays. It renders on top and uncropped, so the carried window can be
     /// drawn where it was rather than sliding with its new workspace.
     carry_workspace: Option<WorkspaceId>,
+    /// Timeline of the running workspace switch (animations.workspace-switch outgoing/incoming).
+    switch_timeline: Option<ActiveSwitchTimeline>,
+    /// Offscreen buffers for timeline workspaces that fade, round or tilt (outgoing, incoming).
+    switch_offscreen: [OffscreenBuffer; 2],
     /// Indication where an interactively-moved window is about to be placed.
     pub(super) insert_hint: Option<InsertHint>,
     /// Insert hint element for rendering.
@@ -128,6 +142,106 @@ pub struct WorkspaceSwitchGesture {
     //
     // If `None` then the scroll delta is currently zero.
     dnd_nonzero_start_time: Option<Duration>,
+}
+
+#[derive(Debug)]
+struct ActiveSwitchTimeline {
+    /// Workspace being left.
+    from: WorkspaceId,
+    /// Workspace being switched to.
+    to: WorkspaceId,
+    /// Switching to a workspace below.
+    down: bool,
+    /// Start time of the switch animation this belongs to.
+    start_time: Duration,
+    config: SwitchTimeline,
+}
+
+/// One workspace's track evaluated at a point of the switch.
+#[derive(Debug, Clone, Copy)]
+struct TrackFrame {
+    /// Offset from the resting position.
+    offset: Point<f64, Logical>,
+    scale: f64,
+    opacity: f64,
+    corner_radius: f64,
+    /// Radians.
+    tilt_x: f64,
+    tilt_y: f64,
+    /// Fractions cut off: top, bottom, left, right.
+    crop: [f64; 4],
+}
+
+impl TrackFrame {
+    fn eval(track: &SwitchTrack, progress: f64, flip: bool, size: Size<f64, Logical>) -> Self {
+        let local = if track.end <= track.start {
+            if progress >= track.start {
+                1.
+            } else {
+                0.
+            }
+        } else {
+            ((progress - track.start) / (track.end - track.start)).clamp(0., 1.)
+        };
+        let t = crate::animation::Curve::from(track.curve).y(local);
+        let v = |(a, b): (f64, f64)| a + (b - a) * t;
+
+        // Tracks are written for switching down; switching up mirrors them vertically.
+        let dir = if flip { -1. } else { 1. };
+        let (mut top, mut bottom) = (v(track.crop_top), v(track.crop_bottom));
+        if flip {
+            std::mem::swap(&mut top, &mut bottom);
+        }
+
+        Self {
+            offset: Point::from((v(track.move_x) * size.w, v(track.move_y) * size.h * dir)),
+            scale: v(track.scale),
+            opacity: v(track.opacity).clamp(0., 1.),
+            corner_radius: v(track.corner_radius).max(0.),
+            tilt_x: v(track.tilt_x).to_radians() * dir,
+            tilt_y: v(track.tilt_y).to_radians(),
+            crop: [top, bottom, v(track.crop_left), v(track.crop_right)].map(|c| c.clamp(0., 1.)),
+        }
+    }
+
+    fn is_invisible(&self) -> bool {
+        let [top, bottom, left, right] = self.crop;
+        self.opacity <= 0. || self.scale <= 0. || top + bottom >= 1. || left + right >= 1.
+    }
+
+    /// The uncropped part of the workspace, in workspace coordinates.
+    fn crop_rect(&self, size: Size<f64, Logical>) -> Rectangle<f64, Logical> {
+        let [top, bottom, left, right] = self.crop;
+        Rectangle::from_extremities(
+            (left * size.w, top * size.h),
+            ((1. - right) * size.w, (1. - bottom) * size.h),
+        )
+    }
+
+    /// Maps workspace coordinates to homogeneous output coordinates: scale around the center,
+    /// tilt around the center (perspective with the camera `focal` away), then move.
+    fn workspace_to_output(&self, size: Size<f64, Logical>, view: Size<f64, Logical>, focal: f64) -> Mat3 {
+        let (w, h, k) = (size.w as f32, size.h as f32, self.scale as f32);
+        let center = view.to_point().downscale(2.) + self.offset;
+        let (cx, cy, f) = (center.x as f32, center.y as f32, focal as f32);
+        let (sa, ca) = (self.tilt_x as f32).sin_cos();
+        let (sb, cb) = (self.tilt_y as f32).sin_cos();
+
+        // Centered, scaled workspace point (sx, sy) on the tilted plane:
+        //   X = sx cb + sy sa sb,  Y = sy ca,  Z = sx sb - sy sa cb  (Z away from the camera)
+        // projected: out = c + f (X, Y) / (f + Z).
+        let project = Mat3::from_cols_array_2d(&[
+            [f * cb + cx * sb, cy * sb, sb],
+            [f * sa * sb - cx * sa * cb, f * ca - cy * sa * cb, -sa * cb],
+            [cx * f, cy * f, f],
+        ]);
+        let center_scale = Mat3::from_cols_array_2d(&[
+            [k, 0., 0.],
+            [0., k, 0.],
+            [-k * w / 2., -k * h / 2., 1.],
+        ]);
+        project * center_scale
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,6 +308,7 @@ niri_render_elements! {
         UncroppedInsertHint = InsertHintRenderElement,
         Shadow = ShadowRenderElement,
         SolidColor = SolidColorRenderElement,
+        SwitchShader = ShaderRenderElement,
     }
 }
 
@@ -347,6 +462,8 @@ impl<W: LayoutElement> Monitor<W> {
             overview_progress: None,
             workspace_switch: None,
             carry_workspace: None,
+            switch_timeline: None,
+            switch_offscreen: Default::default(),
             clock,
             base_options,
             options,
@@ -476,15 +593,244 @@ impl<W: LayoutElement> Monitor<W> {
                     return;
                 }
 
-                self.workspace_switch = Some(WorkspaceSwitch::Animation(Animation::new(
-                    self.clock.clone(),
-                    current_idx,
-                    idx as f64,
-                    0.,
+                // A configured timeline plays at a constant rate; its tracks have their own curves.
+                let switch_config = self.options.animations.workspace_switch;
+                let timeline = switch_config
+                    .1
+                    .filter(|_| config == switch_config.0)
+                    .filter(|_| !self.overview_open && self.overview_progress.is_none());
+                let anim_config = match &timeline {
+                    Some(timeline) => niri_config::Animation {
+                        off: config.off,
+                        kind: niri_config::animations::Kind::Easing(
+                            niri_config::animations::EasingParams {
+                                duration_ms: timeline.duration_ms,
+                                curve: niri_config::animations::Curve::Linear,
+                            },
+                        ),
+                    },
+                    None => config,
+                };
+
+                let anim = Animation::new(self.clock.clone(), current_idx, idx as f64, 0., anim_config);
+                self.switch_timeline = timeline.map(|config| ActiveSwitchTimeline {
+                    from: self.workspaces[prev_active_idx].id(),
+                    to: self.workspaces[idx].id(),
+                    down: idx > prev_active_idx,
+                    start_time: anim.start_time(),
                     config,
-                )));
+                });
+                self.workspace_switch = Some(WorkspaceSwitch::Animation(anim));
             }
         }
+    }
+
+    /// The running switch's timeline and how far along it is (0 to 1), if it should be used.
+    fn active_switch_timeline(&self) -> Option<(&ActiveSwitchTimeline, f64)> {
+        let timeline = self.switch_timeline.as_ref()?;
+        let Some(WorkspaceSwitch::Animation(anim)) = &self.workspace_switch else {
+            return None;
+        };
+        if anim.start_time() != timeline.start_time
+            || self.overview_progress.is_some()
+            || self.active_carry_workspace().is_some()
+        {
+            return None;
+        }
+
+        let (from, to) = (anim.from(), anim.to());
+        let progress = if (to - from).abs() < 1e-9 {
+            1.
+        } else {
+            ((anim.value() - from) / (to - from)).clamp(0., 1.)
+        };
+        Some((timeline, progress))
+    }
+
+    /// Renders the two workspaces of a timeline switch. Returns false if there's none.
+    fn render_switch_timeline<R: NiriRenderer>(
+        &self,
+        mut ctx: RenderCtx<R>,
+        focus_ring: bool,
+        push: &mut dyn FnMut(MonitorRenderElement<R>),
+    ) -> bool {
+        let Some((timeline, progress)) = self.active_switch_timeline() else {
+            return false;
+        };
+        let position = |id| self.workspaces.iter().position(|ws| ws.id() == id);
+        let (Some(from_idx), Some(to_idx)) = (position(timeline.from), position(timeline.to))
+        else {
+            return false;
+        };
+
+        let size = self.workspace_size(1.);
+        let flip = !timeline.down && timeline.config.flip_going_up;
+        let config = &timeline.config;
+
+        // Front to back.
+        let mut layers = [(to_idx, &config.incoming, 1), (from_idx, &config.outgoing, 0)];
+        if !config.incoming.on_top && config.outgoing.on_top {
+            layers.swap(0, 1);
+        }
+
+        let has_shader = Shaders::get(ctx.renderer)
+            .program(ProgramType::WorkspaceSwitch)
+            .is_some();
+
+        for (i, &(ws_idx, track, slot)) in layers.iter().enumerate() {
+            if i == 1 && ws_idx == layers[0].0 {
+                continue;
+            }
+
+            let frame = TrackFrame::eval(track, progress, flip, size);
+            if frame.is_invisible() {
+                continue;
+            }
+
+            let ws = &self.workspaces[ws_idx];
+            if track.needs_texture()
+                && has_shader
+                && self.render_switch_texture(ctx.r(), ws, &frame, slot, config, focus_ring, push)
+            {
+                continue;
+            }
+            self.render_switch_direct(ctx.r(), ws, &frame, focus_ring, push);
+        }
+
+        true
+    }
+
+    /// A timeline workspace that only moves, scales and crops: drawn as usual, transformed.
+    fn render_switch_direct<R: NiriRenderer>(
+        &self,
+        mut ctx: RenderCtx<R>,
+        ws: &Workspace<W>,
+        frame: &TrackFrame,
+        focus_ring: bool,
+        push: &mut dyn FnMut(MonitorRenderElement<R>),
+    ) {
+        let scale = self.scale.fractional_scale();
+        let size = self.workspace_size(1.);
+        let k = frame.scale;
+
+        let center = self.view_size.to_point().downscale(2.);
+        let loc = center - size.to_point().upscale(k).downscale(2.) + frame.offset;
+        let loc = loc.to_physical_precise_round(scale).to_logical(scale);
+
+        // Crop to the workspace vertically, like a normal switch, and to whatever the track cuts.
+        // Uncut sides stay unbounded (see the crop HACK in render_workspaces()).
+        let [_, _, left, right] = frame.crop;
+        let crop = frame.crop_rect(size).to_physical_precise_round(scale);
+        let x0 = if left > 0. { crop.loc.x } else { -i32::MAX / 2 };
+        let x1 = if right > 0. { crop.loc.x + crop.size.w } else { i32::MAX / 2 };
+        let crop = Rectangle::new(
+            Point::from((x0, crop.loc.y)),
+            Size::from((x1 - x0, crop.size.h)),
+        );
+
+        let mut push_ws = |elem| {
+            if let Some(elem) = CropRenderElement::from_element(elem, scale, crop) {
+                let elem = MonitorInnerRenderElement::Workspace(elem);
+                let elem = RescaleRenderElement::from_element(elem, Point::from((0, 0)), k);
+                push(RelocateRenderElement::from_element(
+                    elem,
+                    loc.to_physical_precise_round(scale),
+                    Relocate::Relative,
+                ));
+            }
+        };
+
+        let xray_pos = XrayPos::new(loc, k);
+        ws.render_floating(ctx.r(), xray_pos, focus_ring, &mut push_ws);
+        ws.render_scrolling(ctx.r(), xray_pos, focus_ring, &mut push_ws);
+    }
+
+    /// A timeline workspace that fades, rounds or tilts: drawn into a texture, then onto the
+    /// output with the workspace switch shader. Returns false if the texture couldn't be made.
+    #[allow(clippy::too_many_arguments)]
+    fn render_switch_texture<R: NiriRenderer>(
+        &self,
+        mut ctx: RenderCtx<R>,
+        ws: &Workspace<W>,
+        frame: &TrackFrame,
+        slot: usize,
+        config: &SwitchTimeline,
+        focus_ring: bool,
+        push: &mut dyn FnMut(MonitorRenderElement<R>),
+    ) -> bool {
+        let scale = self.scale.fractional_scale();
+        let size = self.workspace_size(1.);
+        let mut ctx = ctx.as_gles();
+
+        // The workspace at its resting position. Non-xray blur can't be captured in a texture
+        // (it would blur the empty buffer), so it's left out during the switch.
+        let bounds = Rectangle::from_size(size).to_physical_precise_round(scale);
+        let mut elements = Vec::new();
+        let mut collect = |elem: WorkspaceRenderElement<GlesRenderer>| {
+            if elem.is_framebuffer_effect() {
+                return;
+            }
+            if let Some(elem) = CropRenderElement::from_element(elem, scale, bounds) {
+                elements.push(elem);
+            }
+        };
+        let xray_pos = XrayPos::new(Point::from((0., 0.)), 1.);
+        ws.render_floating(ctx.r(), xray_pos, focus_ring, &mut collect);
+        ws.render_scrolling(ctx.r(), xray_pos, focus_ring, &mut collect);
+
+        let rendered = self.switch_offscreen[slot]
+            .render(ctx.renderer, Scale::from(scale), &elements)
+            .map_err(|err| warn!("error rendering workspace to texture: {err:?}"));
+        let Ok((elem, _sync_point, _data)) = rendered else {
+            return false;
+        };
+
+        let texture = elem.texture().clone();
+        let tex_loc = elem.offset();
+        let tex_loc = Vec2::new(tex_loc.x as f32, tex_loc.y as f32);
+        let tex_size = Vec2::new(texture.width() as f32, texture.height() as f32) / scale as f32;
+        let ws_to_tex =
+            Mat3::from_scale(Vec2::ONE / tex_size) * Mat3::from_translation(-tex_loc);
+
+        let view = self.view_size;
+        let focal = config.perspective * view.w.max(view.h);
+        let ws_to_out = frame.workspace_to_output(size, view, focal);
+        let out_to_ws = ws_to_out.inverse()
+            * Mat3::from_scale(Vec2::new(view.w as f32, view.h as f32));
+
+        let crop = frame.crop_rect(size);
+        let crop_rect = [
+            crop.loc.x as f32,
+            crop.loc.y as f32,
+            (crop.loc.x + crop.size.w) as f32,
+            (crop.loc.y + crop.size.h) as f32,
+        ];
+
+        let elem = ShaderRenderElement::new(
+            ProgramType::WorkspaceSwitch,
+            view,
+            None,
+            scale as f32,
+            1.,
+            Rc::new([
+                mat3_uniform("out_to_ws", out_to_ws),
+                mat3_uniform("ws_to_tex", ws_to_tex),
+                Uniform::new("crop_rect", crop_rect),
+                Uniform::new("corner_radius", frame.corner_radius as f32),
+                Uniform::new("opacity", frame.opacity as f32),
+            ]),
+            HashMap::from([(String::from("niri_tex"), texture)]),
+            Kind::Unspecified,
+        );
+
+        let elem = MonitorInnerRenderElement::SwitchShader(elem);
+        let elem = RescaleRenderElement::from_element(elem, Point::from((0, 0)), 1.);
+        push(RelocateRenderElement::from_element(
+            elem,
+            Point::from((0, 0)),
+            Relocate::Relative,
+        ));
+        true
     }
 
     pub(super) fn resolve_add_window_target<'a>(
@@ -1853,6 +2199,10 @@ impl<W: LayoutElement> Monitor<W> {
         push: &mut dyn FnMut(MonitorRenderElement<R>),
     ) {
         let _span = tracy_client::span!("Monitor::render_workspaces");
+
+        if self.render_switch_timeline(ctx.r(), focus_ring, push) {
+            return;
+        }
 
         let scale = self.scale.fractional_scale();
         // Ceil the height in physical pixels.

@@ -164,6 +164,76 @@ animations {
 }
 ```
 
+##### `outgoing` / `incoming`
+
+Instead of sliding the two workspaces together, give the workspace being left (`outgoing`) and the one being switched to (`incoming`) their own timelines.
+With either block present, the switch takes `duration-ms` (300 if unset) at a constant rate, and each block shapes its own part of it.
+Touchpad swipes and the overview keep the normal slide.
+
+Each block can set:
+
+- `start` / `end`: when this workspace animates, as fractions of the switch (default `0` and `1`).
+- `curve`: its easing curve (default `ease-out-cubic`). Any curve from above, plus `ease-in-quad`, `ease-in-cubic`, `ease-in-out-cubic`.
+- Properties written `name FROM TO` (or `name VALUE` to hold one value):
+  - `move-x` / `move-y`: offset in screen widths / heights.
+  - `scale`: size, around the center.
+  - `opacity`.
+  - `corner-radius`: in logical pixels.
+  - `tilt-x`: degrees around the horizontal axis; positive leans the top edge away.
+  - `tilt-y`: degrees around the vertical axis; positive leans the right edge away.
+  - `crop-top` / `crop-bottom` / `crop-left` / `crop-right`: fraction of the workspace cut off that side.
+- `on-top`: draw this workspace above the other (default: incoming on top).
+
+Defaults reproduce the normal slide: `outgoing` moves `move-y 0 -1`, `incoming` moves `move-y 1 0`.
+
+Tracks are written for switching down; switching up mirrors them vertically (`move-y`, `tilt-x`, top and bottom crops). Set `flip-going-up false` to play them as written both ways.
+`perspective` sets the camera distance for tilts, in screen sizes (default `1.5`; larger is flatter).
+
+A workspace that fades, rounds or tilts is drawn into a texture first, which leaves out non-xray blur until the switch ends.
+
+```kdl
+animations {
+    workspace-switch {
+        duration-ms 350
+
+        // The old workspace leaves first, then the new one comes in.
+        outgoing {
+            end 0.5
+            curve "ease-in-cubic"
+            move-y 0 -1
+        }
+        incoming {
+            start 0.4
+            move-y 1 0
+        }
+    }
+}
+```
+
+```kdl
+animations {
+    workspace-switch {
+        duration-ms 450
+
+        // Fold the old workspace back and away, swing the new one in like a door.
+        outgoing {
+            end 0.6
+            curve "ease-in-cubic"
+            tilt-x 0 50
+            scale 1 0.85
+            opacity 1 0
+            corner-radius 0 24
+        }
+        incoming {
+            start 0.3
+            tilt-y -60 0
+            move-x 0.3 0
+            opacity 0 1
+        }
+    }
+}
+```
+
 #### `window-open`
 
 Window opening animation.

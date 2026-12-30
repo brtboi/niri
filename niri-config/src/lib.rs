@@ -1511,6 +1511,7 @@ mod tests {
                             },
                         ),
                     },
+                    None,
                 ),
                 window_open: WindowOpenAnim {
                     anim: Animation {

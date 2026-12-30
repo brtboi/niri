@@ -46,6 +46,9 @@ pub enum Curve {
     EaseOutQuad,
     EaseOutCubic,
     EaseOutExpo,
+    EaseInQuad,
+    EaseInCubic,
+    EaseInOutCubic,
     CubicBezier(CubicBezier),
 }
 
@@ -346,6 +349,15 @@ impl Curve {
             Curve::EaseOutQuad => EaseOutQuad.y(x),
             Curve::EaseOutCubic => EaseOutCubic.y(x),
             Curve::EaseOutExpo => 1. - 2f64.powf(-10. * x),
+            Curve::EaseInQuad => x * x,
+            Curve::EaseInCubic => x * x * x,
+            Curve::EaseInOutCubic => {
+                if x < 0.5 {
+                    4. * x * x * x
+                } else {
+                    1. - (-2. * x + 2.).powi(3) / 2.
+                }
+            }
             Curve::CubicBezier(b) => b.y(x),
         }
     }
@@ -358,6 +370,9 @@ impl From<niri_config::animations::Curve> for Curve {
             niri_config::animations::Curve::EaseOutQuad => Curve::EaseOutQuad,
             niri_config::animations::Curve::EaseOutCubic => Curve::EaseOutCubic,
             niri_config::animations::Curve::EaseOutExpo => Curve::EaseOutExpo,
+            niri_config::animations::Curve::EaseInQuad => Curve::EaseInQuad,
+            niri_config::animations::Curve::EaseInCubic => Curve::EaseInCubic,
+            niri_config::animations::Curve::EaseInOutCubic => Curve::EaseInOutCubic,
             niri_config::animations::Curve::CubicBezier(x1, y1, x2, y2) => {
                 Curve::CubicBezier(CubicBezier::new(x1, y1, x2, y2))
             }

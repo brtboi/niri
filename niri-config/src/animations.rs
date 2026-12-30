@@ -125,6 +125,9 @@ pub enum Curve {
     EaseOutQuad,
     EaseOutCubic,
     EaseOutExpo,
+    EaseInQuad,
+    EaseInCubic,
+    EaseInOutCubic,
     CubicBezier(f64, f64, f64, f64),
 }
 
@@ -135,19 +138,103 @@ pub struct SpringParams {
     pub epsilon: f64,
 }
 
+/// Workspace switch animation, with an optional timeline for the two workspaces.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct WorkspaceSwitchAnim(pub Animation);
+pub struct WorkspaceSwitchAnim(pub Animation, pub Option<SwitchTimeline>);
 
 impl Default for WorkspaceSwitchAnim {
     fn default() -> Self {
-        Self(Animation {
-            off: false,
-            kind: Kind::Spring(SpringParams {
-                damping_ratio: 1.,
-                stiffness: 1000,
-                epsilon: 0.0001,
-            }),
-        })
+        Self(
+            Animation {
+                off: false,
+                kind: Kind::Spring(SpringParams {
+                    damping_ratio: 1.,
+                    stiffness: 1000,
+                    epsilon: 0.0001,
+                }),
+            },
+            None,
+        )
+    }
+}
+
+/// Separate timing and transforms for the workspace being left and the one being switched to.
+///
+/// Written for switching down (to the workspace below); mirrored vertically when switching up,
+/// unless `flip-going-up false`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SwitchTimeline {
+    pub duration_ms: u32,
+    /// Camera distance for tilts, in screen sizes (larger = flatter).
+    pub perspective: f64,
+    pub flip_going_up: bool,
+    pub outgoing: SwitchTrack,
+    pub incoming: SwitchTrack,
+}
+
+/// What one workspace does during a switch: each property goes from its first value to its
+/// second over `start..end` (fractions of the switch duration), shaped by `curve`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SwitchTrack {
+    pub start: f64,
+    pub end: f64,
+    pub curve: Curve,
+    /// Offset in screen widths.
+    pub move_x: (f64, f64),
+    /// Offset in screen heights.
+    pub move_y: (f64, f64),
+    pub scale: (f64, f64),
+    pub opacity: (f64, f64),
+    /// Logical pixels.
+    pub corner_radius: (f64, f64),
+    /// Degrees around the horizontal axis (positive: the top edge leans away).
+    pub tilt_x: (f64, f64),
+    /// Degrees around the vertical axis (positive: the right edge leans away).
+    pub tilt_y: (f64, f64),
+    /// Fractions of the workspace cut off each side.
+    pub crop_top: (f64, f64),
+    pub crop_bottom: (f64, f64),
+    pub crop_left: (f64, f64),
+    pub crop_right: (f64, f64),
+    pub on_top: bool,
+}
+
+impl SwitchTrack {
+    pub fn outgoing() -> Self {
+        Self {
+            start: 0.,
+            end: 1.,
+            curve: Curve::EaseOutCubic,
+            move_x: (0., 0.),
+            move_y: (0., -1.),
+            scale: (1., 1.),
+            opacity: (1., 1.),
+            corner_radius: (0., 0.),
+            tilt_x: (0., 0.),
+            tilt_y: (0., 0.),
+            crop_top: (0., 0.),
+            crop_bottom: (0., 0.),
+            crop_left: (0., 0.),
+            crop_right: (0., 0.),
+            on_top: false,
+        }
+    }
+
+    pub fn incoming() -> Self {
+        Self {
+            move_y: (1., 0.),
+            on_top: true,
+            ..Self::outgoing()
+        }
+    }
+
+    /// Whether this track needs the workspace drawn to a texture first (fade, rounding, tilt).
+    pub fn needs_texture(&self) -> bool {
+        let not = |v: (f64, f64), x: f64| v.0 != x || v.1 != x;
+        not(self.opacity, 1.)
+            || not(self.corner_radius, 0.)
+            || not(self.tilt_x, 0.)
+            || not(self.tilt_y, 0.)
     }
 }
 
@@ -335,9 +422,126 @@ where
         ctx: &mut knuffel::decode::Context<S>,
     ) -> Result<Self, DecodeError<S>> {
         let default = Self::default().0;
-        Ok(Self(Animation::decode_node(node, ctx, default, |_, _| {
-            Ok(false)
-        })?))
+        let mut perspective = None;
+        let mut flip_going_up = None;
+        let mut outgoing = None;
+        let mut incoming = None;
+        let anim = Animation::decode_node(node, ctx, default, |child, ctx| {
+            match &**child.node_name {
+                "perspective" => {
+                    let v: FloatOrInt<0, { i32::MAX }> =
+                        parse_arg_node("perspective", child, ctx)?;
+                    perspective = Some(v.0);
+                }
+                "flip-going-up" => {
+                    flip_going_up = Some(parse_arg_node("flip-going-up", child, ctx)?);
+                }
+                "outgoing" => outgoing = Some(decode_track(child, ctx, SwitchTrack::outgoing())?),
+                "incoming" => incoming = Some(decode_track(child, ctx, SwitchTrack::incoming())?),
+                _ => return Ok(false),
+            }
+            Ok(true)
+        })?;
+
+        let timeline = if outgoing.is_some() || incoming.is_some() {
+            let duration_ms = match anim.kind {
+                Kind::Easing(p) => p.duration_ms,
+                Kind::Spring(_) => 300,
+            };
+            Some(SwitchTimeline {
+                duration_ms,
+                perspective: perspective.unwrap_or(1.5),
+                flip_going_up: flip_going_up.unwrap_or(true),
+                outgoing: outgoing.unwrap_or_else(SwitchTrack::outgoing),
+                incoming: incoming.unwrap_or_else(SwitchTrack::incoming),
+            })
+        } else {
+            None
+        };
+
+        Ok(Self(anim, timeline))
+    }
+}
+
+fn decode_track<S: knuffel::traits::ErrorSpan>(
+    node: &knuffel::ast::SpannedNode<S>,
+    ctx: &mut knuffel::decode::Context<S>,
+    mut track: SwitchTrack,
+) -> Result<SwitchTrack, DecodeError<S>> {
+    expect_only_children(node, ctx);
+
+    for child in node.children() {
+        let name = &**child.node_name;
+        match name {
+            "start" | "end" => {
+                let v: FloatOrInt<0, 1> = parse_arg_node(name, child, ctx)?;
+                if name == "start" {
+                    track.start = v.0;
+                } else {
+                    track.end = v.0;
+                }
+            }
+            "curve" => {
+                if let Some(curve) = decode_curve(child, ctx)? {
+                    track.curve = curve;
+                }
+            }
+            "on-top" => track.on_top = parse_arg_node("on-top", child, ctx)?,
+            _ => {
+                let slot = match name {
+                    "move-x" => &mut track.move_x,
+                    "move-y" => &mut track.move_y,
+                    "scale" => &mut track.scale,
+                    "opacity" => &mut track.opacity,
+                    "corner-radius" => &mut track.corner_radius,
+                    "tilt-x" => &mut track.tilt_x,
+                    "tilt-y" => &mut track.tilt_y,
+                    "crop-top" => &mut track.crop_top,
+                    "crop-bottom" => &mut track.crop_bottom,
+                    "crop-left" => &mut track.crop_left,
+                    "crop-right" => &mut track.crop_right,
+                    _ => {
+                        ctx.emit_error(DecodeError::unexpected(
+                            child,
+                            "node",
+                            format!("unexpected node `{}`", name.escape_default()),
+                        ));
+                        continue;
+                    }
+                };
+                *slot = decode_pair(child, ctx)?;
+            }
+        }
+    }
+
+    Ok(track)
+}
+
+/// `name FROM TO`, or `name VALUE` for a value that stays the same.
+fn decode_pair<S: knuffel::traits::ErrorSpan>(
+    node: &knuffel::ast::SpannedNode<S>,
+    ctx: &mut knuffel::decode::Context<S>,
+) -> Result<(f64, f64), DecodeError<S>> {
+    let mut values = Vec::new();
+    for val in node.arguments.iter() {
+        let v: FloatOrInt<{ i32::MIN }, { i32::MAX }> =
+            knuffel::traits::DecodeScalar::decode(val, ctx)?;
+        values.push(v.0);
+    }
+    for name in node.properties.keys() {
+        ctx.emit_error(DecodeError::unexpected(
+            name,
+            "property",
+            format!("unexpected property `{}`", name.escape_default()),
+        ));
+    }
+    match values[..] {
+        [v] => Ok((v, v)),
+        [a, b] => Ok((a, b)),
+        _ => Err(DecodeError::missing(
+            node,
+            "expected one value, or two (from and to)",
+        )),
     }
 }
 
@@ -622,94 +826,7 @@ impl Animation {
                         ));
                     }
 
-                    let mut iter_args = child.arguments.iter();
-                    let val = iter_args.next().ok_or_else(|| {
-                        DecodeError::missing(child, "additional argument `curve` is required")
-                    })?;
-                    let animation_curve_string: String =
-                        knuffel::traits::DecodeScalar::decode(val, ctx)?;
-
-                    let animation_curve = match animation_curve_string.as_str() {
-                        "linear" => Some(Curve::Linear),
-                        "ease-out-quad" => Some(Curve::EaseOutQuad),
-                        "ease-out-cubic" => Some(Curve::EaseOutCubic),
-                        "ease-out-expo" => Some(Curve::EaseOutExpo),
-                        "cubic-bezier" => {
-                            let val = iter_args.next().ok_or_else(|| {
-                                DecodeError::missing(
-                                    child,
-                                    "missing x1 coordinate for cubic Bézier curve control point",
-                                )
-                            })?;
-                            // the X axis represents time frame so it cannot be negative
-                            // or larger than 1
-                            let x1: FloatOrInt<0, 1> =
-                                knuffel::traits::DecodeScalar::decode(val, ctx)?;
-                            let val = iter_args.next().ok_or_else(|| {
-                                DecodeError::missing(
-                                    child,
-                                    "missing y1 coordinate for cubic Bézier curve control point",
-                                )
-                            })?;
-                            let y1: FloatOrInt<{ i32::MIN }, { i32::MAX }> =
-                                knuffel::traits::DecodeScalar::decode(val, ctx)?;
-                            let val = iter_args.next().ok_or_else(|| {
-                                DecodeError::missing(
-                                    child,
-                                    "missing x2 coordinate for cubic Bézier curve control point",
-                                )
-                            })?;
-                            let x2: FloatOrInt<0, 1> =
-                                knuffel::traits::DecodeScalar::decode(val, ctx)?;
-                            let val = iter_args.next().ok_or_else(|| {
-                                DecodeError::missing(
-                                    child,
-                                    "missing y2 coordinate for cubic Bézier curve control point",
-                                )
-                            })?;
-                            let y2: FloatOrInt<{ i32::MIN }, { i32::MAX }> =
-                                knuffel::traits::DecodeScalar::decode(val, ctx)?;
-
-                            Some(Curve::CubicBezier(x1.0, y1.0, x2.0, y2.0))
-                        }
-                        unexpected_curve => {
-                            ctx.emit_error(DecodeError::unexpected(
-                                &val.literal,
-                                "argument",
-                                format!(
-                                    "unexpected animation curve `{unexpected_curve}`. \
-                                    Niri only supports five animation curves: \
-                                    `ease-out-quad`, `ease-out-cubic`, `ease-out-expo`, `linear` and `cubic-bezier`."
-                                ),
-                            ));
-
-                            None
-                        }
-                    };
-
-                    if let Some(val) = iter_args.next() {
-                        ctx.emit_error(DecodeError::unexpected(
-                            &val.literal,
-                            "argument",
-                            "unexpected argument",
-                        ));
-                    }
-                    for name in child.properties.keys() {
-                        ctx.emit_error(DecodeError::unexpected(
-                            name,
-                            "property",
-                            format!("unexpected property `{}`", name.escape_default()),
-                        ));
-                    }
-                    for child in child.children() {
-                        ctx.emit_error(DecodeError::unexpected(
-                            child,
-                            "node",
-                            format!("unexpected node `{}`", child.node_name.escape_default()),
-                        ));
-                    }
-
-                    easing_params.curve = animation_curve;
+                    easing_params.curve = decode_curve(child, ctx)?;
                 }
                 name_str => {
                     if !process_children(child, ctx)? {
@@ -834,4 +951,103 @@ where
             epsilon,
         })
     }
+}
+
+fn decode_curve<S: knuffel::traits::ErrorSpan>(
+    child: &knuffel::ast::SpannedNode<S>,
+    ctx: &mut knuffel::decode::Context<S>,
+) -> Result<Option<Curve>, DecodeError<S>> {
+    let mut iter_args = child.arguments.iter();
+    let val = iter_args.next().ok_or_else(|| {
+        DecodeError::missing(child, "additional argument `curve` is required")
+    })?;
+    let animation_curve_string: String =
+        knuffel::traits::DecodeScalar::decode(val, ctx)?;
+
+    let animation_curve = match animation_curve_string.as_str() {
+        "linear" => Some(Curve::Linear),
+        "ease-out-quad" => Some(Curve::EaseOutQuad),
+        "ease-out-cubic" => Some(Curve::EaseOutCubic),
+        "ease-out-expo" => Some(Curve::EaseOutExpo),
+        "ease-in-quad" => Some(Curve::EaseInQuad),
+        "ease-in-cubic" => Some(Curve::EaseInCubic),
+        "ease-in-out-cubic" => Some(Curve::EaseInOutCubic),
+        "cubic-bezier" => {
+            let val = iter_args.next().ok_or_else(|| {
+                DecodeError::missing(
+                    child,
+                    "missing x1 coordinate for cubic Bézier curve control point",
+                )
+            })?;
+            // the X axis represents time frame so it cannot be negative
+            // or larger than 1
+            let x1: FloatOrInt<0, 1> =
+                knuffel::traits::DecodeScalar::decode(val, ctx)?;
+            let val = iter_args.next().ok_or_else(|| {
+                DecodeError::missing(
+                    child,
+                    "missing y1 coordinate for cubic Bézier curve control point",
+                )
+            })?;
+            let y1: FloatOrInt<{ i32::MIN }, { i32::MAX }> =
+                knuffel::traits::DecodeScalar::decode(val, ctx)?;
+            let val = iter_args.next().ok_or_else(|| {
+                DecodeError::missing(
+                    child,
+                    "missing x2 coordinate for cubic Bézier curve control point",
+                )
+            })?;
+            let x2: FloatOrInt<0, 1> =
+                knuffel::traits::DecodeScalar::decode(val, ctx)?;
+            let val = iter_args.next().ok_or_else(|| {
+                DecodeError::missing(
+                    child,
+                    "missing y2 coordinate for cubic Bézier curve control point",
+                )
+            })?;
+            let y2: FloatOrInt<{ i32::MIN }, { i32::MAX }> =
+                knuffel::traits::DecodeScalar::decode(val, ctx)?;
+
+            Some(Curve::CubicBezier(x1.0, y1.0, x2.0, y2.0))
+        }
+        unexpected_curve => {
+            ctx.emit_error(DecodeError::unexpected(
+                &val.literal,
+                "argument",
+                format!(
+                    "unexpected animation curve `{unexpected_curve}`. \
+                    Supported curves: `linear`, `ease-out-quad`, `ease-out-cubic`, \
+                    `ease-out-expo`, `ease-in-quad`, `ease-in-cubic`, `ease-in-out-cubic` \
+                    and `cubic-bezier`."
+                ),
+            ));
+
+            None
+        }
+    };
+
+    if let Some(val) = iter_args.next() {
+        ctx.emit_error(DecodeError::unexpected(
+            &val.literal,
+            "argument",
+            "unexpected argument",
+        ));
+    }
+    for name in child.properties.keys() {
+        ctx.emit_error(DecodeError::unexpected(
+            name,
+            "property",
+            format!("unexpected property `{}`", name.escape_default()),
+        ));
+    }
+    for child in child.children() {
+        ctx.emit_error(DecodeError::unexpected(
+            child,
+            "node",
+            format!("unexpected node `{}`", child.node_name.escape_default()),
+        ));
+    }
+
+
+    Ok(animation_curve)
 }

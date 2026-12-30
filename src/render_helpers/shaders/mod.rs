@@ -18,6 +18,7 @@ pub struct Shaders {
     pub resize: Option<ShaderProgram>,
     pub gradient_fade: Option<GlesTexProgram>,
     pub blur: Option<BlurProgram>,
+    pub workspace_switch: Option<ShaderProgram>,
     pub custom_resize: RefCell<Option<ShaderProgram>>,
     pub custom_close: RefCell<Option<ShaderProgram>>,
     pub custom_open: RefCell<Option<ShaderProgram>>,
@@ -30,6 +31,7 @@ pub enum ProgramType {
     Resize,
     Close,
     Open,
+    WorkspaceSwitch,
 }
 
 impl Shaders {
@@ -151,6 +153,26 @@ impl Shaders {
             })
             .ok();
 
+        let workspace_switch = ShaderProgram::compile(
+            renderer,
+            concat!(
+                include_str!("workspace_switch.frag"),
+                include_str!("rounding_alpha.frag")
+            ),
+            &[
+                UniformName::new("out_to_ws", UniformType::Matrix3x3),
+                UniformName::new("ws_to_tex", UniformType::Matrix3x3),
+                UniformName::new("crop_rect", UniformType::_4f),
+                UniformName::new("corner_radius", UniformType::_1f),
+                UniformName::new("opacity", UniformType::_1f),
+            ],
+            &["niri_tex"],
+        )
+        .map_err(|err| {
+            warn!("error compiling workspace switch shader: {err:?}");
+        })
+        .ok();
+
         Self {
             border,
             shadow,
@@ -159,6 +181,7 @@ impl Shaders {
             resize,
             gradient_fade,
             blur,
+            workspace_switch,
             custom_resize: RefCell::new(None),
             custom_close: RefCell::new(None),
             custom_open: RefCell::new(None),
@@ -210,6 +233,7 @@ impl Shaders {
                 .or_else(|| self.resize.clone()),
             ProgramType::Close => self.custom_close.borrow().clone(),
             ProgramType::Open => self.custom_open.borrow().clone(),
+            ProgramType::WorkspaceSwitch => self.workspace_switch.clone(),
         }
     }
 }

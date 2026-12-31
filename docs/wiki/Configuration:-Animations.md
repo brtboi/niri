@@ -177,6 +177,7 @@ Each block can set:
 - Properties written `name FROM TO` (or `name VALUE` to hold one value):
   - `move-x` / `move-y`: offset in screen widths / heights.
   - `scale`: size, around the center.
+  - `scale-x`, `scale-y`: extra size along one axis, on top of `scale` (`scale-y 1 0` squeezes the workspace flat).
   - `opacity`.
   - `corner-radius`: in logical pixels.
   - `tilt-x`: degrees around the horizontal axis; positive leans the top edge away.

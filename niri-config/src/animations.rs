@@ -184,6 +184,9 @@ pub struct SwitchTrack {
     /// Offset in screen heights.
     pub move_y: (f64, f64),
     pub scale: (f64, f64),
+    /// Extra horizontal / vertical scale on top of `scale` (squeeze or stretch).
+    pub scale_x: (f64, f64),
+    pub scale_y: (f64, f64),
     pub opacity: (f64, f64),
     /// Logical pixels.
     pub corner_radius: (f64, f64),
@@ -208,6 +211,8 @@ impl SwitchTrack {
             move_x: (0., 0.),
             move_y: (0., -1.),
             scale: (1., 1.),
+            scale_x: (1., 1.),
+            scale_y: (1., 1.),
             opacity: (1., 1.),
             corner_radius: (0., 0.),
             tilt_x: (0., 0.),
@@ -232,6 +237,8 @@ impl SwitchTrack {
     pub fn needs_texture(&self) -> bool {
         let not = |v: (f64, f64), x: f64| v.0 != x || v.1 != x;
         not(self.opacity, 1.)
+            || not(self.scale_x, 1.)
+            || not(self.scale_y, 1.)
             || not(self.corner_radius, 0.)
             || not(self.tilt_x, 0.)
             || not(self.tilt_y, 0.)
@@ -492,6 +499,8 @@ fn decode_track<S: knuffel::traits::ErrorSpan>(
                     "move-x" => &mut track.move_x,
                     "move-y" => &mut track.move_y,
                     "scale" => &mut track.scale,
+                    "scale-x" => &mut track.scale_x,
+                    "scale-y" => &mut track.scale_y,
                     "opacity" => &mut track.opacity,
                     "corner-radius" => &mut track.corner_radius,
                     "tilt-x" => &mut track.tilt_x,

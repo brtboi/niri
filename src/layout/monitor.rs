@@ -163,6 +163,9 @@ struct TrackFrame {
     /// Offset from the resting position.
     offset: Point<f64, Logical>,
     scale: f64,
+    /// Extra scale per axis (only drawn by the texture path).
+    scale_x: f64,
+    scale_y: f64,
     opacity: f64,
     corner_radius: f64,
     /// Radians.
@@ -196,6 +199,8 @@ impl TrackFrame {
         Self {
             offset: Point::from((v(track.move_x) * size.w, v(track.move_y) * size.h * dir)),
             scale: v(track.scale),
+            scale_x: v(track.scale_x),
+            scale_y: v(track.scale_y),
             opacity: v(track.opacity).clamp(0., 1.),
             corner_radius: v(track.corner_radius).max(0.),
             tilt_x: v(track.tilt_x).to_radians() * dir,
@@ -206,7 +211,7 @@ impl TrackFrame {
 
     fn is_invisible(&self) -> bool {
         let [top, bottom, left, right] = self.crop;
-        self.opacity <= 0. || self.scale <= 0. || top + bottom >= 1. || left + right >= 1.
+        self.opacity <= 0. || self.scale <= 0. || self.scale_x <= 0. || self.scale_y <= 0. || top + bottom >= 1. || left + right >= 1.
     }
 
     /// The uncropped part of the workspace, in workspace coordinates.
@@ -221,7 +226,8 @@ impl TrackFrame {
     /// Maps workspace coordinates to homogeneous output coordinates: scale around the center,
     /// tilt around the center (perspective with the camera `focal` away), then move.
     fn workspace_to_output(&self, size: Size<f64, Logical>, view: Size<f64, Logical>, focal: f64) -> Mat3 {
-        let (w, h, k) = (size.w as f32, size.h as f32, self.scale as f32);
+        let (w, h) = (size.w as f32, size.h as f32);
+        let (kx, ky) = ((self.scale * self.scale_x) as f32, (self.scale * self.scale_y) as f32);
         let center = view.to_point().downscale(2.) + self.offset;
         let (cx, cy, f) = (center.x as f32, center.y as f32, focal as f32);
         let (sa, ca) = (self.tilt_x as f32).sin_cos();
@@ -236,9 +242,9 @@ impl TrackFrame {
             [cx * f, cy * f, f],
         ]);
         let center_scale = Mat3::from_cols_array_2d(&[
-            [k, 0., 0.],
-            [0., k, 0.],
-            [-k * w / 2., -k * h / 2., 1.],
+            [kx, 0., 0.],
+            [0., ky, 0.],
+            [-kx * w / 2., -ky * h / 2., 1.],
         ]);
         project * center_scale
     }

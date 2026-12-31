@@ -26,6 +26,7 @@ cursor {
 
 overview {
     zoom 0.5
+    workspace-gap 0.1
     backdrop-color "#262626"
 
     workspace-shadow {
@@ -211,6 +212,19 @@ Control how much the workspaces zoom out in the overview.
 // Make workspaces four times smaller than normal in the overview.
 overview {
     zoom 0.25
+}
+```
+
+#### `workspace-gap`
+
+<sup>Fork</sup>
+
+Space between workspaces, as a fraction of the screen height (default 0.1).
+It shrinks with the overview's zoom, and is also the gap between workspaces while switching.
+
+```kdl
+overview {
+    workspace-gap 0.25
 }
 ```
 

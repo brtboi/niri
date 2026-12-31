@@ -86,6 +86,10 @@ pub struct Monitor<W: LayoutElement> {
     carry_workspace: Option<WorkspaceId>,
     /// Timeline of the running workspace switch (animations.workspace-switch outgoing/incoming).
     switch_timeline: Option<ActiveSwitchTimeline>,
+    /// After a touchpad/mouse workspace gesture is let go: the workspace it started from and the
+    /// start time of the animation that finishes it, so that animation keeps following the
+    /// timeline (in the gesture's direction) instead of jumping to a plain slide.
+    gesture_timeline_source: Option<(usize, Duration)>,
     /// Offscreen buffers for timeline workspaces that fade, round or tilt (outgoing, incoming).
     switch_offscreen: [OffscreenBuffer; 2],
     /// Indication where an interactively-moved window is about to be placed.
@@ -154,6 +158,16 @@ struct ActiveSwitchTimeline {
     down: bool,
     /// Start time of the switch animation this belongs to.
     start_time: Duration,
+    config: SwitchTimeline,
+}
+
+/// What a timeline switch draws right now.
+#[derive(Debug, Clone, Copy)]
+struct SwitchPlan {
+    from_idx: usize,
+    to_idx: usize,
+    down: bool,
+    progress: f64,
     config: SwitchTimeline,
 }
 
@@ -469,6 +483,7 @@ impl<W: LayoutElement> Monitor<W> {
             workspace_switch: None,
             carry_workspace: None,
             switch_timeline: None,
+            gesture_timeline_source: None,
             switch_offscreen: Default::default(),
             clock,
             base_options,
@@ -631,26 +646,67 @@ impl<W: LayoutElement> Monitor<W> {
         }
     }
 
-    /// The running switch's timeline and how far along it is (0 to 1), if it should be used.
-    fn active_switch_timeline(&self) -> Option<(&ActiveSwitchTimeline, f64)> {
-        let timeline = self.switch_timeline.as_ref()?;
-        let Some(WorkspaceSwitch::Animation(anim)) = &self.workspace_switch else {
-            return None;
-        };
-        if anim.start_time() != timeline.start_time
-            || self.overview_progress.is_some()
-            || self.active_carry_workspace().is_some()
-        {
+    /// The running switch's timeline: which workspaces, which way, how far along (0 to 1).
+    ///
+    /// A key/action switch follows its timeline in time. A workspace gesture (and the animation
+    /// that finishes it once let go) is mapped onto the timeline by position instead: halfway
+    /// between two workspaces is halfway through the switch between them.
+    fn active_switch_timeline(&self) -> Option<SwitchPlan> {
+        if self.overview_progress.is_some() || self.active_carry_workspace().is_some() {
             return None;
         }
+        let switch = self.workspace_switch.as_ref()?;
 
-        let (from, to) = (anim.from(), anim.to());
-        let progress = if (to - from).abs() < 1e-9 {
-            1.
-        } else {
-            ((anim.value() - from) / (to - from)).clamp(0., 1.)
+        if let (Some(timeline), WorkspaceSwitch::Animation(anim)) = (&self.switch_timeline, switch) {
+            if anim.start_time() == timeline.start_time {
+                let position = |id| self.workspaces.iter().position(|ws| ws.id() == id);
+                let (from, to) = (anim.from(), anim.to());
+                let progress = if (to - from).abs() < 1e-9 {
+                    1.
+                } else {
+                    ((anim.value() - from) / (to - from)).clamp(0., 1.)
+                };
+                return Some(SwitchPlan {
+                    from_idx: position(timeline.from)?,
+                    to_idx: position(timeline.to)?,
+                    down: timeline.down,
+                    progress,
+                    config: timeline.config,
+                });
+            }
+        }
+
+        let config = self.options.animations.workspace_switch.1?;
+        let (source, current) = match switch {
+            WorkspaceSwitch::Gesture(g) if g.dnd_last_event_time.is_none() && g.animation.is_none() => {
+                (g.center_idx, g.current_idx)
+            }
+            WorkspaceSwitch::Animation(anim) => match self.gesture_timeline_source {
+                Some((source, start)) if start == anim.start_time() => (source, anim.value()),
+                _ => return None,
+            },
+            _ => return None,
         };
-        Some((timeline, progress))
+
+        let down = current >= source as f64;
+        let (from_idx, to_idx, progress) = if down {
+            let from = current.floor();
+            (from, from + 1., current - from)
+        } else {
+            let from = current.ceil();
+            (from, from - 1., from - current)
+        };
+        let last = self.workspaces.len() as f64 - 1.;
+        if from_idx < 0. || from_idx > last || to_idx < 0. || to_idx > last {
+            return None;
+        }
+        Some(SwitchPlan {
+            from_idx: from_idx as usize,
+            to_idx: to_idx as usize,
+            down,
+            progress: progress.clamp(0., 1.),
+            config,
+        })
     }
 
     /// Renders the two workspaces of a timeline switch. Returns false if there's none.
@@ -660,18 +716,14 @@ impl<W: LayoutElement> Monitor<W> {
         focus_ring: bool,
         push: &mut dyn FnMut(MonitorRenderElement<R>),
     ) -> bool {
-        let Some((timeline, progress)) = self.active_switch_timeline() else {
+        let Some(plan) = self.active_switch_timeline() else {
             return false;
         };
-        let position = |id| self.workspaces.iter().position(|ws| ws.id() == id);
-        let (Some(from_idx), Some(to_idx)) = (position(timeline.from), position(timeline.to))
-        else {
-            return false;
-        };
+        let (from_idx, to_idx, progress) = (plan.from_idx, plan.to_idx, plan.progress);
 
         let size = self.workspace_size(1.);
-        let flip = !timeline.down && timeline.config.flip_going_up;
-        let config = &timeline.config;
+        let flip = !plan.down && plan.config.flip_going_up;
+        let config = &plan.config;
 
         // Front to back.
         let mut layers = [(to_idx, &config.incoming, 1), (from_idx, &config.outgoing, 0)];
@@ -1881,7 +1933,7 @@ impl<W: LayoutElement> Monitor<W> {
 
     fn workspace_gap(&self, zoom: f64) -> f64 {
         let scale = self.scale.fractional_scale();
-        let gap = self.view_size.h * 0.1 * zoom;
+        let gap = self.view_size.h * self.options.overview.workspace_gap * zoom;
         round_logical_in_physical_max1(scale, gap)
     }
 
@@ -2561,13 +2613,16 @@ impl<W: LayoutElement> Monitor<W> {
         }
 
         self.active_workspace_idx = new_idx;
-        self.workspace_switch = Some(WorkspaceSwitch::Animation(Animation::new(
+        let source = gesture.center_idx;
+        let anim = Animation::new(
             self.clock.clone(),
             gesture.current_idx,
             new_idx as f64,
             velocity,
             self.options.animations.workspace_switch.0,
-        )));
+        );
+        self.gesture_timeline_source = Some((source, anim.start_time()));
+        self.workspace_switch = Some(WorkspaceSwitch::Animation(anim));
 
         true
     }
